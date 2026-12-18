@@ -1,10 +1,7 @@
 # syntax=docker/dockerfile:1
 # ============================================================
-#  Nomad AL-5 — Cloud Build Worker Environment (CB-01.3)
-#  Toolchain mirrors the existing local implementation @ 369af5a:
-#    Gradle 9.1.0 | AGP 8.7.3 | Kotlin 2.0.21 | JDK 17
-#  Gradle is provided via the project Gradle wrapper (direct reuse
-#  from apps/nomad_mobile/assets/gradle_wrapper) — no system install.
+#  Nomad AL-5 — Cloud Build Worker Environment (CB-01.3 & CB-01.4)
+#  Toolchain: Gradle 9.1.0 | AGP 8.7.3 | Kotlin 2.0.21 | JDK 17
 # ============================================================
 
 FROM eclipse-temurin:17-jdk-jammy
@@ -19,10 +16,10 @@ ENV GRADLE_USER_HOME=/opt/gradle-home
 ENV PATH="/opt/android-sdk/cmdline-tools/latest/bin:${PATH}"
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends unzip wget ca-certificates \
+ && apt-get install -y --no-install-recommends unzip wget ca-certificates python3 \
  && rm -rf /var/lib/apt/lists/*
 
-# ---- Android SDK: cmdline-tools + pinned platform & build-tools ----
+# Android SDK: cmdline-tools + pinned platform & build-tools
 RUN mkdir -p /opt/android-sdk/cmdline-tools \
  && wget -q "https://dl.google.com/android/repository/${CMDLINE_TOOLS_ZIP}" -O /tmp/clt.zip \
  && unzip -q /tmp/clt.zip -d /opt/android-sdk/cmdline-tools \
@@ -33,12 +30,20 @@ RUN mkdir -p /opt/android-sdk/cmdline-tools \
 
 WORKDIR /workspace
 
-# ---- Toolchain verification + dependency warm-up (baked into image) ----
-# Compiles the minimal Android project once during image build so the
-# Gradle distribution, AGP, and Maven deps are cached in the image layer.
+# Warmup build cache
 COPY test-projects/minimal /opt/test-project
 RUN cd /opt/test-project \
  && sed -i 's/\r$//' gradlew \
  && chmod +x gradlew \
  && ./gradlew --no-daemon assembleDebug \
  && rm -rf /opt/test-project/app/build /opt/test-project/.gradle
+
+# Install Worker Engine
+COPY templates /opt/nomad-worker/templates
+COPY src /opt/nomad-worker/src
+COPY tests /opt/nomad-worker/tests
+
+RUN chmod +x /opt/nomad-worker/templates/gradle_wrapper/gradlew
+
+ENV PYTHONPATH="/opt/nomad-worker"
+ENTRYPOINT ["python3", "/opt/nomad-worker/src/worker.py"]
