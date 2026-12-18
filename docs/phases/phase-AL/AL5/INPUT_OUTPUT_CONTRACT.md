@@ -17,9 +17,14 @@ The worker accepts JSON input via `--input <path>` or inline defaults.
   "timeout_seconds": 300,
   "clean_workspace": true
 }
-2. Output Contract (JSON)
-JSON
 
+```
+
+---
+
+## 2. Output Contract (JSON)
+
+```json
 {
   "build_id": "req-20250101-001",
   "status": "SUCCEEDED",
@@ -34,5 +39,12 @@ JSON
   "error_category": null,
   "log_tail": "... Gradle build output ..."
 }
-Build Status Lifecycle
+
+```
+
+### Build Status Lifecycle
+
+```text
 QUEUED → PREPARING → BUILDING → VERIFYING → SUCCEEDED / FAILED
+
+```
