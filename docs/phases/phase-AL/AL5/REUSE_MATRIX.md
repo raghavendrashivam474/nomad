@@ -86,4 +86,6 @@
 
 _This matrix will be updated as implementation proceeds and actual copy decisions are made._
 _Every copied file must have a provenance entry before CB-01.4 sign-off._
-
+| 2 | Android template config & files | 369af5a | cloud-build-worker/templates/android/ | Yes — adapted to Kotlin DSL 8.7.3/35 | CB-01.4 worker materialization tests |
+| 3 | Build error classifier logic | 369af5a | cloud-build-worker/src/error_classifier.py | Yes — Python 3 standard lib port | CB-01.4 error classification unit tests |
+| 4 | Artifact discovery & SHA-256 | 369af5a | cloud-build-worker/src/verifier.py | Yes — Python 3 hashlib port | CB-01.4 APK verification unit tests |
