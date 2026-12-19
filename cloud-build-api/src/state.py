@@ -1,128 +1,163 @@
 ﻿"""
-Nomad Cloud Build API - Build State Manager (AL-6, post-review revision)
-Thread-safe in-memory build state with bounded retention.
-
-Review corrections applied:
-- Records store summary metadata only; full request payloads are never
-  retained (the payload is passed to the execution adapter and released
-  when the build callable finishes).
-- Bounded record capacity with FIFO eviction of terminal records.
-- Terminal records expose completion time for TTL-based expiry.
-
-Documented limitation: state is lost on process restart. Prior build
-directories are swept at startup (see executor). AL-7 introduces persistence.
+In-Memory Thread-Safe State Manager with Atomic Admission Control.
+Maintains BuildSummary and BuildRecord with FIFO eviction and TTL tracking.
 """
+import time
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
-from typing import List, Optional, Tuple
-
-from models import BuildStatus
-
-MAX_RECORDS = 500
+from typing import Optional, List, Dict, Any, Tuple
+from dataclasses import dataclass, field
+from .models import BuildStatus, ArtifactMetadata, BuildStatusResponse
 
 
-def utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-class BuildSummary:
-    """Lightweight metadata retained per build (no file contents)."""
-
-    def __init__(
-        self,
-        project_name: str,
-        package_name: str,
-        version_code: int,
-        version_name: str,
-        file_count: int,
-        files_bytes: int,
-        timeout_seconds: int,
-    ):
-        self.project_name = project_name
-        self.package_name = package_name
-        self.version_code = version_code
-        self.version_name = version_name
-        self.file_count = file_count
-        self.files_bytes = files_bytes
-        self.timeout_seconds = timeout_seconds
-
-
+@dataclass
 class BuildRecord:
-    def __init__(self, build_id: str, summary: BuildSummary):
-        self.build_id = build_id
-        self.summary = summary
-        self.status = BuildStatus.ACCEPTED
-        self.submitted_at = utcnow_iso()
-        self.started_at: Optional[str] = None
-        self.completed_at: Optional[str] = None
-        self.completed_epoch: Optional[float] = None
-        self.duration_seconds: Optional[float] = None
-        self.error: Optional[str] = None
-        self.error_category: Optional[str] = None
-        self.log_tail: Optional[str] = None
-        self.artifact_path: Optional[str] = None
-        self.artifact_filename: Optional[str] = None
-        self.artifact_size_bytes: Optional[int] = None
-        self.artifact_sha256: Optional[str] = None
-        self.artifact_expired: bool = False
+    build_id: str
+    status: BuildStatus
+    project_name: str
+    package_name: str
+    version_code: int
+    version_name: str
+    timeout_seconds: int
+    clean_workspace: bool
+    created_at: str
+    created_timestamp: float = field(default_factory=time.time)
+    started_at: Optional[str] = None
+    started_timestamp: Optional[float] = None
+    finished_at: Optional[str] = None
+    finished_timestamp: Optional[float] = None
+    duration_seconds: Optional[float] = None
+    artifact: Optional[ArtifactMetadata] = None
+    artifact_path: Optional[str] = None
+    artifact_expired: bool = False
+    error: Optional[str] = None
+    error_category: Optional[str] = None
+    log_tail: Optional[List[str]] = None
+    scratch_dir: Optional[str] = None
+    output_dir: Optional[str] = None
+
+    def to_status_response(self, base_url: str = "") -> BuildStatusResponse:
+        download_url = None
+        if self.status == BuildStatus.SUCCEEDED and self.artifact and not self.artifact_expired:
+            download_url = f"{base_url}/api/v1/builds/{self.build_id}/artifact"
+        return BuildStatusResponse(
+            build_id=self.build_id,
+            status=self.status,
+            project_name=self.project_name,
+            package_name=self.package_name,
+            created_at=self.created_at,
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            duration_seconds=self.duration_seconds,
+            artifact=self.artifact,
+            artifact_download_url=download_url,
+            artifact_expired=self.artifact_expired,
+            error=self.error,
+            error_category=self.error_category,
+            log_tail=self.log_tail,
+        )
 
 
 class BuildStateManager:
-    def __init__(self, max_records: int = MAX_RECORDS):
-        self._builds: "OrderedDict[str, BuildRecord]" = OrderedDict()
-        self._lock = threading.Lock()
-        self._max_records = max_records
+    """Thread-safe build state store with capacity admission and FIFO eviction."""
 
-    def create_build(self, build_id: str, summary: BuildSummary) -> BuildRecord:
+    def __init__(self, max_records: int = 500, max_active: int = 1, max_in_flight: int = 4):
+        self._lock = threading.Lock()
+        self._records: OrderedDict[str, BuildRecord] = OrderedDict()
+        self._max_records = max_records
+        self._max_active = max_active
+        self._max_in_flight = max_in_flight
+
+    def try_admit_build(self, record: BuildRecord) -> Tuple[bool, str]:
+        """
+        Atomically check admission capacity and register ACCEPTED record.
+        Returns (True, "") on success, or (False, reason) on 503 capacity limit.
+        """
         with self._lock:
-            record = BuildRecord(build_id, summary)
-            self._builds[build_id] = record
-            self._evict_overflow_locked()
-            return record
+            in_flight = sum(
+                1 for r in self._records.values()
+                if r.status in (BuildStatus.ACCEPTED, BuildStatus.RUNNING)
+            )
+            if in_flight >= self._max_in_flight:
+                active = sum(1 for r in self._records.values() if r.status == BuildStatus.RUNNING)
+                queued = in_flight - active
+                return False, f"Build server capacity reached ({active} active, {queued} queued, max in-flight {self._max_in_flight}). Retry later."
+
+            # Evict oldest terminal records if at capacity
+            while len(self._records) >= self._max_records:
+                evicted = False
+                for k, v in list(self._records.items()):
+                    if v.status in (BuildStatus.SUCCEEDED, BuildStatus.FAILED):
+                        del self._records[k]
+                        evicted = True
+                        break
+                if not evicted:
+                    break
+
+            self._records[record.build_id] = record
+            return True, ""
 
     def get_build(self, build_id: str) -> Optional[BuildRecord]:
         with self._lock:
-            return self._builds.get(build_id)
+            return self._records.get(build_id)
 
-    def delete_build(self, build_id: str) -> None:
+    def mark_running(self, build_id: str, started_at_iso: str, scratch_dir: str, output_dir: str):
         with self._lock:
-            self._builds.pop(build_id, None)
+            if build_id in self._records:
+                rec = self._records[build_id]
+                rec.status = BuildStatus.RUNNING
+                rec.started_at = started_at_iso
+                rec.started_timestamp = time.time()
+                rec.scratch_dir = scratch_dir
+                rec.output_dir = output_dir
 
-    def update(self, build_id: str, **fields) -> None:
+    def mark_finished(
+        self,
+        build_id: str,
+        status: BuildStatus,
+        finished_at_iso: str,
+        duration: float,
+        artifact: Optional[ArtifactMetadata] = None,
+        artifact_path: Optional[str] = None,
+        error: Optional[str] = None,
+        error_category: Optional[str] = None,
+        log_tail: Optional[List[str]] = None,
+    ):
         with self._lock:
-            record = self._builds.get(build_id)
-            if record is None:
-                return
-            for key, value in fields.items():
-                if hasattr(record, key):
-                    setattr(record, key, value)
+            if build_id in self._records:
+                rec = self._records[build_id]
+                rec.status = status
+                rec.finished_at = finished_at_iso
+                rec.finished_timestamp = time.time()
+                rec.duration_seconds = duration
+                rec.artifact = artifact
+                rec.artifact_path = artifact_path
+                rec.error = error
+                rec.error_category = error_category
+                rec.log_tail = log_tail
 
-    def terminal_snapshot(self) -> List[Tuple[str, Optional[float], Optional[str]]]:
-        """(build_id, completed_epoch, artifact_path) for terminal builds."""
+    def mark_artifact_expired(self, build_id: str):
         with self._lock:
-            return [
-                (r.build_id, r.completed_epoch, r.artifact_path)
-                for r in self._builds.values()
-                if r.status in (BuildStatus.SUCCEEDED, BuildStatus.FAILED)
-            ]
+            if build_id in self._records:
+                self._records[build_id].artifact_expired = True
 
-    def mark_artifact_expired(self, build_id: str) -> None:
+    def get_counts(self) -> Dict[str, int]:
         with self._lock:
-            record = self._builds.get(build_id)
-            if record:
-                record.artifact_expired = True
-                record.artifact_path = None
+            active = sum(1 for r in self._records.values() if r.status == BuildStatus.RUNNING)
+            queued = sum(1 for r in self._records.values() if r.status == BuildStatus.ACCEPTED)
+            return {
+                "active_builds": active,
+                "queued_builds": queued,
+                "total_tracked_builds": len(self._records),
+            }
 
-    def evict(self, build_id: str) -> None:
-        self.delete_build(build_id)
-
-    def _evict_overflow_locked(self) -> None:
-        """FIFO-evict oldest terminal records when capacity is exceeded."""
-        while len(self._builds) > self._max_records:
-            for bid, rec in self._builds.items():
+    def get_expired_terminal_records(self, ttl_seconds: float) -> List[BuildRecord]:
+        now = time.time()
+        with self._lock:
+            results = []
+            for rec in self._records.values():
                 if rec.status in (BuildStatus.SUCCEEDED, BuildStatus.FAILED):
-                    self._builds.pop(bid)
-                    break
-            else:
-                break  # only in-flight records remain; stop evicting
+                    if rec.finished_timestamp and (now - rec.finished_timestamp > ttl_seconds):
+                        if not rec.artifact_expired:
+                            results.append(rec)
+            return results

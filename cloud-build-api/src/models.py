@@ -1,97 +1,116 @@
 ﻿"""
-Nomad Cloud Build API - Data Models (AL-6, post-review revision)
-Pydantic models for request validation and response formatting.
-
-The external schema wraps the AL-5 INPUT_OUTPUT_CONTRACT; the explicit
-field mapping lives in main.submit_build() (adapter responsibility).
-
-Review corrections applied:
-- Honest 4-state lifecycle (no invented PREPARING/BUILDING/VERIFYING).
-- version_name relaxed to Android's actual requirements (not SemVer).
-- files is optional (empty = template default project, matching AL-5 CLI).
-- log_tail is size-bounded and sanitized before storage.
-- Error categories are NOT redefined here; responses pass through the
-  AL-5 worker vocabulary unchanged.
+Data Models and Enums for AL-6 Cloud Build API.
+Pydantic v2 schemas for request validation, state tracking, and responses.
 """
-import re
 from enum import Enum
-from typing import Dict, Optional
-
+from typing import Optional, Dict, List, Any
 from pydantic import BaseModel, Field, field_validator
-
-MAX_TOTAL_FILES_BYTES = 10 * 1024 * 1024  # 10 MB
-MAX_FILE_COUNT = 500
-MAX_PATH_LENGTH = 200
-MAX_LOG_TAIL_CHARS = 4000
-
-_WIN_DRIVE = re.compile(r"^[A-Za-z]:")
+import re
 
 
 class BuildStatus(str, Enum):
-    """Externally observable lifecycle states only (ADR-005)."""
     ACCEPTED = "ACCEPTED"
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
 
 
-class BuildRequest(BaseModel):
-    """Build submission payload. build_id is generated server-side."""
-    project_name: str = Field(..., min_length=1, max_length=100)
-    package_name: str = Field(
-        ..., pattern=r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$"
-    )
-    version_code: int = Field(..., ge=1)
-    version_name: str = Field(..., min_length=1, max_length=64)
-    files: Dict[str, str] = Field(default_factory=dict)
-    timeout_seconds: int = Field(default=300, ge=30, le=1800)
-    clean_workspace: bool = Field(default=True)
-
-    @field_validator("files")
-    @classmethod
-    def validate_files(cls, v: Dict[str, str]) -> Dict[str, str]:
-        if len(v) > MAX_FILE_COUNT:
-            raise ValueError(f"file count {len(v)} exceeds limit {MAX_FILE_COUNT}")
-        total = 0
-        for path, content in v.items():
-            if not path or len(path) > MAX_PATH_LENGTH:
-                raise ValueError("invalid file path (empty or too long)")
-            norm = path.replace("\\", "/")
-            if norm.startswith("/") or _WIN_DRIVE.match(norm):
-                raise ValueError(f"absolute path not allowed: {path[:60]!r}")
-            if ".." in norm.split("/"):
-                raise ValueError(f"path traversal not allowed: {path[:60]!r}")
-            total += len(content.encode("utf-8"))
-        if total > MAX_TOTAL_FILES_BYTES:
-            raise ValueError(
-                f"total files size {total} exceeds limit {MAX_TOTAL_FILES_BYTES}"
-            )
-        return v
-
-
-class BuildSubmissionResponse(BaseModel):
-    build_id: str
-    status: BuildStatus
+class ErrorEnvelope(BaseModel):
+    code: str
     message: str
-    submitted_at: str
 
 
-class ArtifactInfo(BaseModel):
+class ErrorResponse(BaseModel):
+    error: ErrorEnvelope
+
+
+class ArtifactMetadata(BaseModel):
     filename: str
     size_bytes: int
     sha256: str
-    download_url: str
+    path: Optional[str] = None
+
+
+class BuildRequest(BaseModel):
+    project_name: str = Field(default="NomadApp", min_length=1, max_length=100)
+    package_name: str = Field(default="com.nomad.app", min_length=3, max_length=150)
+    version_code: int = Field(default=1, ge=1, le=2147483647)
+    version_name: str = Field(default="1.0", min_length=1, max_length=50)
+    files: Optional[Dict[str, str]] = Field(default_factory=dict)
+    timeout_seconds: Optional[int] = Field(default=300, ge=10, le=900)
+    clean_workspace: Optional[bool] = Field(default=True)
+
+    @field_validator("project_name")
+    @classmethod
+    def validate_project_name(cls, v: str) -> str:
+        if not re.match(r"^[A-Za-z0-9_-]+$", v):
+            raise ValueError("project_name must contain only alphanumeric characters, underscores, or hyphens")
+        return v
+
+    @field_validator("package_name")
+    @classmethod
+    def validate_package_name(cls, v: str) -> str:
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$", v):
+            raise ValueError(f"Invalid Android package name: '{v}'")
+        return v
+
+    @field_validator("version_name")
+    @classmethod
+    def validate_version_name(cls, v: str) -> str:
+        if not re.match(r"^[A-Za-z0-9._\-+]+$", v):
+            raise ValueError(f"Invalid version_name: '{v}' (allowed: letters, digits, dots, dashes, underscores, plus)")
+        return v
+
+    @field_validator("files")
+    @classmethod
+    def validate_files(cls, v: Optional[Dict[str, str]]) -> Dict[str, str]:
+        if v is None:
+            return {}
+        if len(v) > 200:
+            raise ValueError(f"Too many files submitted ({len(v)} > 200 limit)")
+        for path_str, content in v.items():
+            if not path_str or not path_str.strip():
+                raise ValueError("Empty file path rejected")
+            norm = path_str.replace("\\", "/").strip()
+            if norm.startswith("/") or norm.startswith("\\"):
+                raise ValueError(f"Absolute file path rejected: '{path_str}'")
+            if re.match(r"^[a-zA-Z]:", norm):
+                raise ValueError(f"Windows drive-letter path rejected: '{path_str}'")
+            parts = norm.split("/")
+            if ".." in parts or "." in parts:
+                raise ValueError(f"Path traversal sequence rejected: '{path_str}'")
+            if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+                raise ValueError(f"File '{path_str}' exceeds 5MB size limit")
+        return v
+
+
+class BuildAcceptedResponse(BaseModel):
+    build_id: str
+    status: BuildStatus = BuildStatus.ACCEPTED
+    created_at: str
+    poll_url: str
 
 
 class BuildStatusResponse(BaseModel):
     build_id: str
     status: BuildStatus
-    submitted_at: str
+    project_name: str
+    package_name: str
+    created_at: str
     started_at: Optional[str] = None
-    completed_at: Optional[str] = None
+    finished_at: Optional[str] = None
     duration_seconds: Optional[float] = None
-    artifact: Optional[ArtifactInfo] = None
+    artifact: Optional[ArtifactMetadata] = None
+    artifact_download_url: Optional[str] = None
     artifact_expired: bool = False
     error: Optional[str] = None
     error_category: Optional[str] = None
-    log_tail: Optional[str] = None
+    log_tail: Optional[List[str]] = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str
+    active_builds: int
+    queued_builds: int
+    total_tracked_builds: int

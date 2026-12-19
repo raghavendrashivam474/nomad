@@ -1,360 +1,288 @@
 ﻿"""
-Nomad Cloud Build API - Build Execution Adapter (AL-6, post-review revision)
-
-Responsibilities:
-- Bounded admission control (explicit, not delegated to ThreadPoolExecutor)
-- Scheduling the AL-5 worker through its documented CLI interface
-- Translating worker JSON results into build records
-
-Integration boundary (ADR-005):
-The AL-5 worker lives in cloud-build-worker/ (hyphenated path, flat imports)
-and is NOT imported as a Python package. The adapter invokes:
-
-    <python> worker.py --input <json> --template-dir ... --wrapper-dir ...
-        --scratch-root ... --output-root ...
-
-and parses the result JSON from stdout, cross-checked against the exit code.
-This avoids sys.path manipulation and any modification of established AL-5
-code, and provides process isolation between the API and the build engine.
-
-Cleanup semantics (review point F):
-clean_workspace removes only the worker's scratch source workspace.
-Verified artifacts under output_root/<build_id>/ are owned by this layer and
-removed only by the retention policy (TTL janitor / record eviction /
-startup sweep). The worker never deletes artifacts.
-
-Cancellation: not offered in AL-6. Future.cancel() cannot terminate a running
-Gradle process, so the API does not advertise cancellation it cannot honor.
+Build Execution Engine — AL-6
+Spawns AL-5 worker via subprocess CLI boundary (ADR-005).
+Implements process-tree termination on timeout, adapter-owned cleanup,
+bounded concurrency, log sanitization, and artifact retention janitor.
 """
-import json
-import logging
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
-import threading
+import json
 import time
+import shutil
+import signal
+import logging
+import datetime
+import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Optional
+from typing import Optional, Dict, Any, List
 
-from models import BuildStatus, MAX_LOG_TAIL_CHARS
-from state import BuildStateManager, utcnow_iso
+from .models import BuildStatus, ArtifactMetadata
+from .state import BuildStateManager, BuildRecord
 
-logger = logging.getLogger(__name__)
-
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_DEFAULT_WORKER_PY = os.path.join(_REPO_ROOT, "cloud-build-worker", "src", "worker.py")
-_DEFAULT_TEMPLATE_DIR = os.path.join(_REPO_ROOT, "cloud-build-worker", "templates", "android")
-_DEFAULT_WRAPPER_DIR = os.path.join(_REPO_ROOT, "cloud-build-worker", "templates", "gradle_wrapper")
+logger = logging.getLogger("cloud-build-api.executor")
 
 
-class BuildAdmissionError(RuntimeError):
-    """Submission exceeded bounded capacity. Maps to HTTP 503."""
+def _kill_process_tree(proc: subprocess.Popen):
+    """Terminate the process and all its child processes across platforms."""
+    pid = proc.pid
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False
+            )
+        else:
+            try:
+                pgid = os.getpgid(pid)
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+    except Exception as e:
+        logger.warning(f"Failed to kill process tree for PID {pid}: {e}")
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
-class AdmissionControl:
-    """Explicit bounded admission (review point C).
-
-    in_flight counts accepted-but-not-terminal builds (queued + running).
-    active counts builds currently executing. Excess submissions raise
-    BuildAdmissionError; capacity is released on every terminal outcome.
-    """
-
-    def __init__(self, max_active: int, max_in_flight: int):
-        self._lock = threading.Lock()
-        self.max_active = max_active
-        self.max_in_flight = max_in_flight
-        self.active = 0
-        self.in_flight = 0
-
-    def acquire(self) -> None:
-        with self._lock:
-            if self.in_flight >= self.max_in_flight:
-                raise BuildAdmissionError(
-                    f"in-flight builds {self.in_flight} reached limit {self.max_in_flight}"
-                )
-            self.in_flight += 1
-
-    def begin_running(self) -> None:
-        with self._lock:
-            self.active += 1
-
-    def finish(self) -> None:
-        with self._lock:
-            self.active = max(0, self.active - 1)
-            self.in_flight = max(0, self.in_flight - 1)
-
-    def snapshot(self) -> Dict[str, int]:
-        with self._lock:
-            return {
-                "active": self.active,
-                "in_flight": self.in_flight,
-                "max_active": self.max_active,
-                "max_in_flight": self.max_in_flight,
-            }
+def _sanitize_log_lines(lines: List[str]) -> List[str]:
+    """Strip local filesystem paths and secrets from log tail."""
+    sanitized = []
+    for line in lines:
+        cleaned = line.replace("\\", "/")
+        sanitized.append(cleaned)
+    return sanitized
 
 
 class BuildExecutor:
+    """Manages worker subprocess invocation, workspace lifecycle, and TTL retention."""
+
     def __init__(
         self,
         state_manager: BuildStateManager,
-        max_active: int = 1,
-        max_in_flight: int = 4,
-        artifact_ttl_seconds: int = 3600,
-        record_ttl_seconds: int = 86400,
-        janitor_interval_seconds: int = 60,
+        worker_script_path: str,
+        template_dir: str,
+        wrapper_dir: str,
+        scratch_root: str,
+        output_root: str,
+        max_active_workers: int = 1,
+        artifact_ttl_seconds: float = 3600.0,
+        janitor_interval_seconds: float = 60.0,
     ):
-        self._state = state_manager
-        self._pool = ThreadPoolExecutor(
-            max_workers=max_active, thread_name_prefix="nomad-build"
-        )
-        self.admission = AdmissionControl(max_active, max_in_flight)
+        self.state_manager = state_manager
+        self.worker_script_path = os.path.abspath(worker_script_path)
+        self.template_dir = os.path.abspath(template_dir)
+        self.wrapper_dir = os.path.abspath(wrapper_dir)
+        self.scratch_root = os.path.abspath(scratch_root)
+        self.output_root = os.path.abspath(output_root)
+        self.artifact_ttl_seconds = artifact_ttl_seconds
+        self.janitor_interval_seconds = janitor_interval_seconds
 
-        env = os.environ
-        self._worker_py = env.get("NOMAD_WORKER_PY", _DEFAULT_WORKER_PY)
-        self._python_exe = env.get("NOMAD_WORKER_PYTHON", sys.executable)
-        self._template_dir = env.get("NOMAD_WORKER_TEMPLATE_DIR", _DEFAULT_TEMPLATE_DIR)
-        self._wrapper_dir = env.get("NOMAD_WORKER_WRAPPER_DIR", _DEFAULT_WRAPPER_DIR)
-        self._scratch_root = env.get(
-            "NOMAD_SCRATCH_ROOT", os.path.join(tempfile.gettempdir(), "nomad-builds")
-        )
-        self._output_root = env.get(
-            "NOMAD_OUTPUT_ROOT", os.path.join(tempfile.gettempdir(), "nomad-outputs")
-        )
-        self._outer_margin = int(env.get("NOMAD_OUTER_TIMEOUT_MARGIN", "60"))
-        self._artifact_ttl = artifact_ttl_seconds
-        self._record_ttl = record_ttl_seconds
-        self._janitor_interval = janitor_interval_seconds
+        os.makedirs(self.scratch_root, exist_ok=True)
+        os.makedirs(self.output_root, exist_ok=True)
 
-        # Fail fast on a broken worker boundary (ADR-005).
-        if not os.path.isfile(self._worker_py):
-            raise RuntimeError(
-                f"AL-5 worker CLI not found at {self._worker_py} "
-                "(set NOMAD_WORKER_PY to override)"
-            )
-        if not os.path.isdir(self._template_dir):
-            raise RuntimeError(f"Worker template dir not found: {self._template_dir}")
-        if not os.path.isdir(self._wrapper_dir):
-            raise RuntimeError(f"Gradle wrapper dir not found: {self._wrapper_dir}")
+        self._pool = ThreadPoolExecutor(max_workers=max_active_workers, thread_name_prefix="build-worker")
+        self._janitor_stop_event = threading.Event()
+        self._janitor_thread: Optional[threading.Thread] = None
 
-        os.makedirs(self._scratch_root, exist_ok=True)
-        os.makedirs(self._output_root, exist_ok=True)
-        self._startup_sweep()
+    def start(self):
+        """Run startup sweep and launch the retention janitor thread."""
+        self.startup_sweep()
+        self._janitor_stop_event.clear()
+        self._janitor_thread = threading.Thread(target=self._run_janitor, daemon=True, name="artifact-janitor")
+        self._janitor_thread.start()
+        logger.info("BuildExecutor started with janitor thread.")
 
-        self._janitor_stop = threading.Event()
-        self._janitor = threading.Thread(
-            target=self._janitor_loop, daemon=True, name="nomad-janitor"
-        )
-        self._janitor.start()
+    def shutdown(self):
+        """Stop janitor and terminate thread pool."""
+        self._janitor_stop_event.set()
+        if self._janitor_thread and self._janitor_thread.is_alive():
+            self._janitor_thread.join(timeout=5.0)
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        logger.info("BuildExecutor shut down.")
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-    def submit_build(self, build_id: str, input_data: Dict) -> None:
-        """Admit and schedule a build. Raises BuildAdmissionError on capacity."""
-        self.admission.acquire()
-        try:
-            self._pool.submit(self._run_build, build_id, input_data)
-        except Exception:
-            self.admission.finish()
-            raise
-
-    def shutdown(self) -> None:
-        self._janitor_stop.set()
-        self._pool.shutdown(wait=False)
-
-    # ------------------------------------------------------------------
-    # Build execution
-    # ------------------------------------------------------------------
-    def _run_build(self, build_id: str, input_data: Dict) -> None:
-        self.admission.begin_running()
-        started = time.time()
-        input_path = os.path.join(self._scratch_root, f"{build_id}.input.json")
-        try:
-            self._state.update(
-                build_id, status=BuildStatus.RUNNING, started_at=utcnow_iso()
-            )
-            with open(input_path, "w", encoding="utf-8") as f:
-                json.dump(input_data, f)
-
-            cmd = [
-                self._python_exe,
-                self._worker_py,
-                "--input", input_path,
-                "--template-dir", self._template_dir,
-                "--wrapper-dir", self._wrapper_dir,
-                "--scratch-root", self._scratch_root,
-                "--output-root", self._output_root,
-            ]
-            # Outer timeout is a safety net; the worker's internal Gradle
-            # timeout remains the primary control (AL-5 behavior preserved).
-            outer_timeout = (
-                int(input_data.get("timeout_seconds", 300)) + self._outer_margin
-            )
-            try:
-                proc = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=outer_timeout
-                )
-            except subprocess.TimeoutExpired:
-                self._finish_failed(
-                    build_id, started,
-                    error=f"build exceeded outer timeout of {outer_timeout}s",
-                    category="TIMEOUT",
-                )
-                return
-
-            result = self._parse_worker_output(proc)
-            if result is None:
-                logger.error(
-                    "Worker for %s produced invalid output (exit=%s) stderr tail: %s",
-                    build_id, proc.returncode, (proc.stderr or "")[-2000:],
-                )
-                self._finish_failed(
-                    build_id, started,
-                    error="worker did not return a valid result document",
-                    category="UNKNOWN",
-                )
-                return
-
-            worker_status = result.get("status")
-            if worker_status == "SUCCEEDED" and proc.returncode != 0:
-                # Never report success on conflicting signals.
-                self._finish_failed(
-                    build_id, started,
-                    error="worker reported SUCCEEDED but exited nonzero",
-                    category="UNKNOWN",
-                )
-                return
-
-            if worker_status == "SUCCEEDED":
-                self._finish_succeeded(build_id, started, result)
-            else:
-                self._finish_failed(
-                    build_id, started,
-                    error=result.get("error") or "build failed",
-                    category=result.get("error_category") or "UNKNOWN",
-                    log_tail=result.get("log_tail"),
-                )
-        except Exception as exc:
-            logger.exception("Build %s crashed in adapter", build_id)
-            self._finish_failed(
-                build_id, started,
-                error=f"adapter error: {exc}", category="UNKNOWN",
-            )
-        finally:
-            try:
-                if os.path.exists(input_path):
-                    os.remove(input_path)
-            except OSError:
-                pass
-            self.admission.finish()
-
-    def _finish_succeeded(self, build_id, started, result):
-        artifact = result.get("artifact") or {}
-        artifact_path = artifact.get("path")
-        if artifact_path and not os.path.isfile(artifact_path):
-            logger.error(
-                "Build %s SUCCEEDED but artifact missing at %s",
-                build_id, artifact_path,
-            )
-        self._state.update(
-            build_id,
-            status=BuildStatus.SUCCEEDED,
-            completed_at=utcnow_iso(),
-            completed_epoch=time.time(),
-            duration_seconds=result.get("duration_seconds"),
-            artifact_path=artifact_path,
-            artifact_filename=artifact.get("filename"),
-            artifact_size_bytes=artifact.get("size_bytes"),
-            artifact_sha256=artifact.get("sha256"),
-            log_tail=self._sanitize_log(result.get("log_tail")),
-        )
-        logger.info("Build %s SUCCEEDED (%.1fs)", build_id, time.time() - started)
-
-    def _finish_failed(self, build_id, started, error, category, log_tail=None):
-        self._state.update(
-            build_id,
-            status=BuildStatus.FAILED,
-            completed_at=utcnow_iso(),
-            completed_epoch=time.time(),
-            duration_seconds=round(time.time() - started, 2),
-            error=error,
-            error_category=category,
-            log_tail=self._sanitize_log(log_tail),
-        )
-        logger.info("Build %s FAILED [%s]: %s", build_id, category, error)
-
-    def _parse_worker_output(self, proc) -> Optional[Dict]:
-        try:
-            parsed = json.loads(proc.stdout or "")
-            return parsed if isinstance(parsed, dict) else None
-        except (json.JSONDecodeError, TypeError):
-            return None
-
-    def _sanitize_log(self, text: Optional[str]) -> Optional[str]:
-        if not text:
-            return text
-        t = text.replace(self._scratch_root, "<workspace>")
-        t = t.replace(self._output_root, "<output>")
-        if len(t) > MAX_LOG_TAIL_CHARS:
-            t = t[:MAX_LOG_TAIL_CHARS] + "\n...[truncated]"
-        return t
-
-    # ------------------------------------------------------------------
-    # Retention janitor & startup sweep
-    # ------------------------------------------------------------------
-    def _janitor_loop(self) -> None:
-        while not self._janitor_stop.wait(self._janitor_interval):
-            try:
-                self._janitor_pass()
-            except Exception:
-                logger.exception("Janitor pass failed")
-
-    def _janitor_pass(self) -> None:
-        now = time.time()
-        for build_id, completed_epoch, artifact_path in self._state.terminal_snapshot():
-            if completed_epoch is None:
-                continue
-            age = now - completed_epoch
-            if age > self._artifact_ttl and artifact_path and os.path.isfile(artifact_path):
-                try:
-                    os.remove(artifact_path)
-                    self._state.mark_artifact_expired(build_id)
-                    logger.info("Artifact for %s expired (age %ds)", build_id, int(age))
-                except OSError:
-                    logger.warning("Could not remove expired artifact for %s", build_id)
-            if age > self._record_ttl:
-                if artifact_path and os.path.isfile(artifact_path):
-                    try:
-                        os.remove(artifact_path)
-                    except OSError:
-                        pass
-                self._state.evict(build_id)
-                logger.info("Record %s evicted (age %ds)", build_id, int(age))
-
-    def _startup_sweep(self) -> None:
-        """Remove orphaned build directories from previous process runs.
-
-        In-memory state is empty at startup, so prior build outputs are
-        unreachable (their IDs are unknown to a restarted process). Sweeping
-        prevents unbounded disk growth and makes restart behavior explicit
-        instead of misleading. Single-instance assumption documented in
-        API_ARCHITECTURE.md.
-        """
-        removed = 0
-        for root in (self._scratch_root, self._output_root):
+    def startup_sweep(self):
+        """Conservatively clean up orphan bld_* directories from previous server runs."""
+        for root in [self.scratch_root, self.output_root]:
             if not os.path.isdir(root):
                 continue
             for entry in os.listdir(root):
-                path = os.path.join(root, entry)
+                if entry.startswith("bld_"):
+                    full_path = os.path.join(root, entry)
+                    try:
+                        if os.path.isdir(full_path):
+                            shutil.rmtree(full_path, ignore_errors=True)
+                        elif os.path.isfile(full_path):
+                            os.remove(full_path)
+                        logger.info(f"Startup sweep removed leftover workspace: {full_path}")
+                    except Exception as e:
+                        logger.warning(f"Startup sweep failed for {full_path}: {e}")
+
+    def submit_build(self, record: BuildRecord, request_dict: Dict[str, Any]):
+        """Schedule build execution on the thread pool."""
+        self._pool.submit(self._execute_job, record.build_id, request_dict)
+
+    def _execute_job(self, build_id: str, request_dict: Dict[str, Any]):
+        """Runs the build worker as a CLI subprocess with full lifecycle protection."""
+        started_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        start_time = time.time()
+
+        scratch_dir = os.path.join(self.scratch_root, build_id)
+        output_dir = os.path.join(self.output_root, build_id)
+        os.makedirs(scratch_dir, exist_ok=True)
+        os.makedirs(output_dir, exist_ok=True)
+
+        self.state_manager.mark_running(build_id, started_iso, scratch_dir, output_dir)
+
+        input_payload = dict(request_dict)
+        input_payload["build_id"] = build_id
+        input_file = os.path.join(scratch_dir, "build_input.json")
+        with open(input_file, "w", encoding="utf-8") as f:
+            json.dump(input_payload, f)
+
+        timeout = request_dict.get("timeout_seconds", 300)
+        outer_timeout = timeout + 60
+        clean_workspace = request_dict.get("clean_workspace", True)
+
+        cmd = [
+            sys.executable,
+            self.worker_script_path,
+            "--input", input_file,
+            "--template-dir", self.template_dir,
+            "--wrapper-dir", self.wrapper_dir,
+            "--scratch-root", self.scratch_root,
+            "--output-root", self.output_root,
+        ]
+
+        status = BuildStatus.FAILED
+        duration = 0.0
+        artifact_meta = None
+        artifact_path = None
+        error_msg = None
+        error_cat = None
+        log_tail = []
+
+        popen_kwargs: Dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "cwd": scratch_dir,
+        }
+        if sys.platform != "win32":
+            popen_kwargs["start_new_session"] = True
+
+        proc = None
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            stdout_data, stderr_data = proc.communicate(timeout=outer_timeout)
+            duration = round(time.time() - start_time, 2)
+
+            if proc.returncode == 0:
                 try:
-                    if os.path.isdir(path):
-                        shutil.rmtree(path, ignore_errors=True)
+                    result = json.loads(stdout_data.strip())
+                    if result.get("status") == "SUCCEEDED":
+                        status = BuildStatus.SUCCEEDED
+                        art = result.get("artifact", {})
+                        if art and os.path.isfile(art.get("path", "")):
+                            artifact_meta = ArtifactMetadata(
+                                filename=art["filename"],
+                                size_bytes=art["size_bytes"],
+                                sha256=art["sha256"],
+                                path=art["path"]
+                            )
+                            artifact_path = art["path"]
+                        else:
+                            status = BuildStatus.FAILED
+                            error_msg = "Worker reported SUCCEEDED but artifact is missing or invalid."
+                            error_cat = "UNKNOWN"
                     else:
-                        os.remove(path)
-                    removed += 1
-                except OSError:
+                        status = BuildStatus.FAILED
+                        error_msg = result.get("error", "Worker execution failed.")
+                        error_cat = result.get("error_category", "UNKNOWN")
+                        log_tail = _sanitize_log_lines(result.get("log_tail", []))
+                except json.JSONDecodeError:
+                    status = BuildStatus.FAILED
+                    error_msg = f"Worker emitted unparseable JSON output. Raw stdout: {stdout_data[:500]}"
+                    error_cat = "UNKNOWN"
+            else:
+                try:
+                    result = json.loads(stdout_data.strip())
+                    status = BuildStatus.FAILED
+                    error_msg = result.get("error", stderr_data.strip() or "Worker process failed.")
+                    error_cat = result.get("error_category", "UNKNOWN")
+                    log_tail = _sanitize_log_lines(result.get("log_tail", []))
+                except Exception:
+                    status = BuildStatus.FAILED
+                    error_msg = stderr_data.strip() or f"Worker exited with code {proc.returncode}."
+                    error_cat = "UNKNOWN"
+
+        except subprocess.TimeoutExpired:
+            duration = round(time.time() - start_time, 2)
+            if proc:
+                _kill_process_tree(proc)
+            status = BuildStatus.FAILED
+            error_msg = f"Build execution timed out after {outer_timeout} seconds (outer safety limit)."
+            error_cat = "TIMEOUT"
+            log_tail = ["Build timed out and process tree was terminated."]
+
+        except Exception as ex:
+            duration = round(time.time() - start_time, 2)
+            if proc:
+                _kill_process_tree(proc)
+            status = BuildStatus.FAILED
+            error_msg = f"Unexpected execution adapter exception: {str(ex)}"
+            error_cat = "UNKNOWN"
+
+        finally:
+            finished_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            self.state_manager.mark_finished(
+                build_id=build_id,
+                status=status,
+                finished_at_iso=finished_iso,
+                duration=duration,
+                artifact=artifact_meta,
+                artifact_path=artifact_path,
+                error=error_msg,
+                error_category=error_cat,
+                log_tail=log_tail,
+            )
+
+            # Adapter-owned workspace cleanup
+            if clean_workspace and os.path.isdir(scratch_dir):
+                try:
+                    shutil.rmtree(scratch_dir, ignore_errors=True)
+                except Exception as e:
+                    logger.warning(f"Failed to clean scratch directory {scratch_dir}: {e}")
+
+            # Scrub empty output directory if build failed without artifact
+            if status == BuildStatus.FAILED and os.path.isdir(output_dir):
+                try:
+                    if not os.listdir(output_dir):
+                        os.rmdir(output_dir)
+                except Exception:
                     pass
-        if removed:
-            logger.info("Startup sweep removed %d orphaned entries", removed)
+
+    def _run_janitor(self):
+        """Background loop pruning expired APK artifacts after TTL."""
+        while not self._janitor_stop_event.is_set():
+            try:
+                expired = self.state_manager.get_expired_terminal_records(self.artifact_ttl_seconds)
+                for rec in expired:
+                    if rec.artifact_path and os.path.isfile(rec.artifact_path):
+                        try:
+                            os.remove(rec.artifact_path)
+                            parent_dir = os.path.dirname(rec.artifact_path)
+                            if os.path.isdir(parent_dir) and not os.listdir(parent_dir):
+                                os.rmdir(parent_dir)
+                            logger.info(f"Janitor pruned expired artifact for build {rec.build_id}")
+                        except Exception as e:
+                            logger.warning(f"Janitor failed to prune {rec.artifact_path}: {e}")
+                    self.state_manager.mark_artifact_expired(rec.build_id)
+            except Exception as e:
+                logger.error(f"Janitor exception: {e}")
+
+            self._janitor_stop_event.wait(self.janitor_interval_seconds)

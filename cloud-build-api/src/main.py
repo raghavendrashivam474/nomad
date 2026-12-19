@@ -1,204 +1,243 @@
 ﻿"""
-Nomad Cloud Build API - FastAPI Application (AL-6, post-review revision)
-
-Endpoints:
-    GET  /health                              liveness + admission snapshot
-    POST /api/v1/builds                       submit a build (202)
-    GET  /api/v1/builds/{build_id}            build status (200/404)
-    GET  /api/v1/builds/{build_id}/artifact   download verified APK (200/409/410/404)
-
-Deployment security: the development server binds 127.0.0.1 by default.
-NOMAD_API_HOST overrides binding only as an explicit deployment decision.
-No authentication is implemented in AL-6 (documented limitation).
+Nomad Cloud Build API Server — AL-6
+Minimal HTTP API exposing AL-5 cloud build worker.
+FastAPI application with bounded admission, honest lifecycle, and streaming artifacts.
 """
-import logging
 import os
 import secrets
+import logging
+import datetime
 from contextlib import asynccontextmanager
+from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request, Response, status
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.exceptions import RequestValidationError
 
-from executor import BuildExecutor, BuildAdmissionError
-from models import (
-    ArtifactInfo,
+from .models import (
     BuildRequest,
-    BuildStatus,
+    BuildAcceptedResponse,
     BuildStatusResponse,
-    BuildSubmissionResponse,
+    HealthResponse,
+    ErrorResponse,
+    ErrorEnvelope,
+    BuildStatus,
 )
-from state import BuildStateManager, BuildSummary
+from .state import BuildStateManager, BuildRecord
+from .executor import BuildExecutor
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+)
+logger = logging.getLogger("cloud-build-api")
 
-state_manager = BuildStateManager()
+# Configuration resolution
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+WORKER_SCRIPT = os.getenv(
+    "WORKER_SCRIPT_PATH",
+    os.path.join(REPO_ROOT, "cloud-build-worker", "src", "worker.py")
+)
+TEMPLATE_DIR = os.getenv(
+    "TEMPLATE_DIR",
+    os.path.join(REPO_ROOT, "cloud-build-worker", "templates", "android")
+)
+WRAPPER_DIR = os.getenv(
+    "WRAPPER_DIR",
+    os.path.join(REPO_ROOT, "cloud-build-worker", "wrapper")
+)
+SCRATCH_ROOT = os.getenv(
+    "SCRATCH_ROOT",
+    os.path.join(REPO_ROOT, "cloud-build-api", "workspaces", "scratch")
+)
+OUTPUT_ROOT = os.getenv(
+    "OUTPUT_ROOT",
+    os.path.join(REPO_ROOT, "cloud-build-api", "workspaces", "outputs")
+)
+
+MAX_ACTIVE_WORKERS = int(os.getenv("MAX_ACTIVE_WORKERS", "1"))
+MAX_IN_FLIGHT = int(os.getenv("MAX_IN_FLIGHT", "4"))
+ARTIFACT_TTL_SECONDS = float(os.getenv("ARTIFACT_TTL_SECONDS", "3600"))
+
+state_mgr = BuildStateManager(
+    max_records=500,
+    max_active=MAX_ACTIVE_WORKERS,
+    max_in_flight=MAX_IN_FLIGHT
+)
+
 executor = BuildExecutor(
-    state_manager,
-    max_active=int(os.environ.get("NOMAD_MAX_ACTIVE_BUILDS", "1")),
-    max_in_flight=int(os.environ.get("NOMAD_MAX_IN_FLIGHT_BUILDS", "4")),
-    artifact_ttl_seconds=int(os.environ.get("NOMAD_ARTIFACT_TTL_SECONDS", "3600")),
-    record_ttl_seconds=int(os.environ.get("NOMAD_RECORD_TTL_SECONDS", "86400")),
+    state_manager=state_mgr,
+    worker_script_path=WORKER_SCRIPT,
+    template_dir=TEMPLATE_DIR,
+    wrapper_dir=WRAPPER_DIR,
+    scratch_root=SCRATCH_ROOT,
+    output_root=OUTPUT_ROOT,
+    max_active_workers=MAX_ACTIVE_WORKERS,
+    artifact_ttl_seconds=ARTIFACT_TTL_SECONDS,
 )
+
+
+def _json_error(status_code: int, code: str, message: str, headers: Optional[dict] = None) -> JSONResponse:
+    """Helper returning consistent error JSON envelope."""
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message}},
+        headers=headers or {}
+    )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    executor.start()
     yield
     executor.shutdown()
 
 
 app = FastAPI(
     title="Nomad Cloud Build API",
-    version="1.1.0",
-    description=(
-        "Minimal HTTP API exposing the AL-5 cloud build worker. "
-        "The API is an orchestration layer; the build engine is unchanged."
-    ),
+    version="1.0.0-AL6",
+    description="HTTP API gateway for remote Android compilation via AL-5 worker",
     lifespan=lifespan,
 )
 
 
-def _build_input_data(build_id: str, request: BuildRequest) -> dict:
-    """Explicit adapter mapping: API schema -> AL-5 INPUT_OUTPUT_CONTRACT."""
-    return {
-        "build_id": build_id,
-        "project_name": request.project_name,
-        "package_name": request.package_name,
-        "version_code": request.version_code,
-        "version_name": request.version_name,
-        "files": request.files,
-        "timeout_seconds": request.timeout_seconds,
-        "clean_workspace": request.clean_workspace,
-    }
-
-
-@app.get("/health")
-def health():
-    return {
-        "status": "ok",
-        "service": "nomad-cloud-build-api",
-        "version": "1.1.0",
-        "admission": executor.admission.snapshot(),
-    }
-
-
-@app.post("/api/v1/builds", status_code=202, response_model=BuildSubmissionResponse)
-def submit_build(request: BuildRequest, response: Response):
-    # Crypto-random identifier; submission timestamp is metadata (review).
-    build_id = f"bld_{secrets.token_hex(8)}"
-
-    files_bytes = sum(len(c.encode("utf-8")) for c in request.files.values())
-    summary = BuildSummary(
-        project_name=request.project_name,
-        package_name=request.package_name,
-        version_code=request.version_code,
-        version_name=request.version_name,
-        file_count=len(request.files),
-        files_bytes=files_bytes,
-        timeout_seconds=request.timeout_seconds,
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    msg = "; ".join(f"{'.'.join(str(l) for l in e['loc'])}: {e['msg']}" for e in errors)
+    return _json_error(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        code="VALIDATION_ERROR",
+        message=f"Request validation failed: {msg}"
     )
-    record = state_manager.create_build(build_id, summary)
 
-    try:
-        executor.submit_build(build_id, _build_input_data(build_id, request))
-    except BuildAdmissionError as exc:
-        state_manager.delete_build(build_id)
-        response.headers["Retry-After"] = "30"
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "Build capacity reached",
-                "detail": str(exc),
-                "retry_after_seconds": 30,
-            },
-        )
 
-    logger.info("Build %s accepted for execution", build_id)
-    return BuildSubmissionResponse(
+@app.get("/health", response_model=HealthResponse)
+def get_health():
+    counts = state_mgr.get_counts()
+    return HealthResponse(
+        status="healthy",
+        version="1.0.0-AL6",
+        active_builds=counts["active_builds"],
+        queued_builds=counts["queued_builds"],
+        total_tracked_builds=counts["total_tracked_builds"],
+    )
+
+
+@app.post(
+    "/api/v1/builds",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=BuildAcceptedResponse,
+    responses={
+        503: {"model": ErrorResponse, "description": "Server capacity reached"},
+        422: {"model": ErrorResponse, "description": "Validation error"},
+    }
+)
+def create_build(req: BuildRequest, request: Request):
+    build_id = f"bld_{secrets.token_hex(8)}"
+    created_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    record = BuildRecord(
         build_id=build_id,
         status=BuildStatus.ACCEPTED,
-        message="Build accepted for execution",
-        submitted_at=record.submitted_at,
+        project_name=req.project_name,
+        package_name=req.package_name,
+        version_code=req.version_code,
+        version_name=req.version_name,
+        timeout_seconds=req.timeout_seconds or 300,
+        clean_workspace=req.clean_workspace if req.clean_workspace is not None else True,
+        created_at=created_iso,
+    )
+
+    admitted, reason = state_mgr.try_admit_build(record)
+    if not admitted:
+        return _json_error(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="CAPACITY_REACHED",
+            message=reason,
+            headers={"Retry-After": "30"}
+        )
+
+    base_url = str(request.base_url).rstrip("/")
+    poll_url = f"{base_url}/api/v1/builds/{build_id}"
+
+    executor.submit_build(record, req.model_dump())
+
+    return BuildAcceptedResponse(
+        build_id=build_id,
+        status=BuildStatus.ACCEPTED,
+        created_at=created_iso,
+        poll_url=poll_url,
     )
 
 
-@app.get("/api/v1/builds/{build_id}", response_model=BuildStatusResponse)
-def get_build_status(build_id: str):
-    record = state_manager.get_build(build_id)
-    if not record:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "Build not found", "build_id": build_id},
+@app.get(
+    "/api/v1/builds/{build_id}",
+    response_model=BuildStatusResponse,
+    responses={
+        404: {"model": ErrorResponse, "description": "Build not found"},
+    }
+)
+def get_build_status(build_id: str, request: Request):
+    rec = state_mgr.get_build(build_id)
+    if not rec:
+        return _json_error(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="BUILD_NOT_FOUND",
+            message=f"Build ID '{build_id}' was not found or was invalidated by server restart."
         )
 
-    artifact = None
-    if record.artifact_sha256 and not record.artifact_expired:
-        artifact = ArtifactInfo(
-            filename=record.artifact_filename or "app-debug.apk",
-            size_bytes=record.artifact_size_bytes or 0,
-            sha256=record.artifact_sha256,
-            download_url=f"/api/v1/builds/{build_id}/artifact",
-        )
-
-    return BuildStatusResponse(
-        build_id=record.build_id,
-        status=record.status,
-        submitted_at=record.submitted_at,
-        started_at=record.started_at,
-        completed_at=record.completed_at,
-        duration_seconds=record.duration_seconds,
-        artifact=artifact,
-        artifact_expired=record.artifact_expired,
-        error=record.error,
-        error_category=record.error_category,
-        log_tail=record.log_tail,
-    )
+    base_url = str(request.base_url).rstrip("/")
+    return rec.to_status_response(base_url)
 
 
-@app.get("/api/v1/builds/{build_id}/artifact")
+@app.get(
+    "/api/v1/builds/{build_id}/artifact",
+    responses={
+        200: {"description": "Binary APK download"},
+        404: {"model": ErrorResponse, "description": "Build or artifact not found"},
+        409: {"model": ErrorResponse, "description": "Build has not succeeded"},
+        410: {"model": ErrorResponse, "description": "Artifact expired and deleted"},
+    }
+)
 def download_artifact(build_id: str):
-    record = state_manager.get_build(build_id)
-    if not record:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "Build not found", "build_id": build_id},
+    rec = state_mgr.get_build(build_id)
+    if not rec:
+        return _json_error(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="BUILD_NOT_FOUND",
+            message=f"Build ID '{build_id}' not found."
         )
 
-    if record.status != BuildStatus.SUCCEEDED:
-        # 409 covers both in-progress and failed builds (review):
-        # RUNNING = not ready; FAILED = no artifact was produced.
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "error": "Artifact not available for this build state",
-                "build_id": build_id,
-                "status": record.status.value,
-            },
+    if rec.status != BuildStatus.SUCCEEDED:
+        return _json_error(
+            status_code=status.HTTP_409_CONFLICT,
+            code="BUILD_NOT_SUCCEEDED",
+            message=f"Cannot download artifact for build with status '{rec.status.value}'."
         )
 
-    if (
-        record.artifact_expired
-        or not record.artifact_path
-        or not os.path.isfile(record.artifact_path)
-    ):
-        # 410 reserved for artifacts that existed but expired/were removed.
-        raise HTTPException(
-            status_code=410,
-            detail={"error": "Artifact expired or removed", "build_id": build_id},
+    if rec.artifact_expired:
+        return _json_error(
+            status_code=status.HTTP_410_GONE,
+            code="ARTIFACT_EXPIRED",
+            message=f"Artifact retention period has expired for build '{build_id}'."
         )
+
+    if not rec.artifact_path or not os.path.isfile(rec.artifact_path):
+        logger.error(f"Artifact integrity failure: Build {build_id} marked SUCCEEDED but file missing at {rec.artifact_path}")
+        return _json_error(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="ARTIFACT_MISSING",
+            message=f"Artifact file is missing on the build server."
+        )
+
+    headers = {}
+    if rec.artifact and rec.artifact.sha256:
+        headers["X-Checksum-SHA256"] = rec.artifact.sha256
 
     return FileResponse(
-        path=record.artifact_path,
+        path=rec.artifact_path,
         media_type="application/vnd.android.package-archive",
-        filename=record.artifact_filename or "app-debug.apk",
-        headers={"X-SHA256": record.artifact_sha256 or ""},
+        filename=rec.artifact.filename if rec.artifact else f"{build_id}.apk",
+        headers=headers,
     )
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    host = os.environ.get("NOMAD_API_HOST", "127.0.0.1")
-    port = int(os.environ.get("NOMAD_API_PORT", "8000"))
-    uvicorn.run(app, host=host, port=port)
