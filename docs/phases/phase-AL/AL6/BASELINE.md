@@ -1,7 +1,7 @@
 ﻿# AL-6 Baseline — Cloud API & Remote Execution
 
 **Sprint:** AL-6  
-**Date:** 2025-01-XX  
+**Date:** 2026-12-19  
 **Baseline Commit:** 3235b01  
 **Baseline Tag:** v-AL-5 (points to e4290f4, ancestor of 3235b01)  
 **Branch:** feature/AL6-cloud-api-remote-execution
@@ -210,3 +210,7 @@ HTTP API (FastAPI) → ThreadPoolExecutor → execute_build() → Gradle
 5. End-to-end test with Docker build
 
 Baseline established per AL-6 brief Section 13 Step 1.
+Post-review revision (2026-12-19): Section 8's proposed in-process import
+boundary was revised after the AL-6 architecture review. The worker is now
+invoked through its documented CLI (subprocess). See
+decisions/ADR-005-execution-model.md.

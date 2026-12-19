@@ -1,288 +1,132 @@
-﻿# AL-6 API Contract
+﻿# AL-6 API Contract (Revision 2 - post architecture review)
 
-- **Version:** 1.0
-- **Base URL:** `http://localhost:8000/api/v1`
-- **Content-Type:** `application/json`
+**Contract version:** v1  
+**Base URL (development):** `http://127.0.0.1:8000/api/v1`  
+**Content-Type:** `application/json`
 
 ---
 
-## 1. Endpoints
+## 1. POST /builds — submit a build
 
-### 1.1 Submit Build
-`POST /builds`
+Request fields (external schema; mapped 1:1 onto the AL-5 worker input by the adapter):
 
-Submit an Android project for cloud build.
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `project_name` | string | yes | 1–100 chars |
+| `package_name` | string | yes | Java package pattern `a.b.c` |
+| `version_code` | integer | yes | >= 1 |
+| `version_name` | string | yes | 1–64 chars, non-empty (Android does not require SemVer) |
+| `files` | object | no | relative path → content; default `{}` builds the template default project |
+| `timeout_seconds` | integer | no | 30–1800, default 300 |
+| `clean_workspace` | boolean | no | default true; cleans the scratch source workspace only — artifacts unaffected |
 
-#### Request Body
+`files` validation: relative paths only (no leading `/`, no drive letters, no `..` segments), <= 500 entries, <= 200 chars per path, <= 10 MB total. The Android manifest and Gradle scaffolding come from the AL-5 template unless overridden via `files`.
+
+**202 Accepted** (build admitted):
+
 ```json
 {
-  "project_name": "MyApp",
-  "package_name": "com.example.myapp",
-  "version_code": 1,
-  "version_name": "1.0.0",
-  "files": {
-    "java/com/example/myapp/MainActivity.kt": "package com.example.myapp\n...",
-    "res/layout/activity_main.xml": "<?xml version=\"1.0\"...",
-    "AndroidManifest.xml": "<?xml version=\"1.0\"..."
-  },
-  "timeout_seconds": 300,
-  "clean_workspace": true
-}
-```
-
-#### Request Schema
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `project_name` | `string` | Yes | Human-readable project name |
-| `package_name` | `string` | Yes | Android package name (e.g., `com.example.app`) |
-| `version_code` | `integer` | Yes | Android version code |
-| `version_name` | `string` | Yes | Android version name (e.g., `"1.0.0"`) |
-| `files` | `object` | Yes | Map of relative file paths to content |
-| `timeout_seconds` | `integer` | No | Build timeout (default: `300`) |
-| `clean_workspace` | `boolean` | No | Clean workspace after build (default: `true`) |
-
-#### Validation Rules
-- `project_name`: 1–100 characters, alphanumeric + spaces/dashes
-- `package_name`: Valid Java package name format
-- `version_code`: Positive integer
-- `version_name`: Semantic version format (`x.y.z`)
-- `files`:
-  - Keys must be relative paths (no `../`, no absolute paths)
-  - Keys must use forward slashes
-  - Total size limit: 10MB (configurable)
-  - At least one `.kt` or `.java` file required
-  - `AndroidManifest.xml` required
-
-#### Response: `202 Accepted`
-```json
-{
-  "build_id": "bld_abc123def456",
+  "build_id": "bld_9f2c4a1b7e3d5068",
   "status": "ACCEPTED",
-  "message": "Build accepted and queued",
-  "submitted_at": "2025-01-15T10:30:00Z"
+  "message": "Build accepted for execution",
+  "submitted_at": "2026-12-19T10:30:00+00:00"
 }
 ```
 
-#### Response: `400 Bad Request`
-```json
-{
-  "error": "Validation failed",
-  "details": [
-    {"field": "files", "message": "Path traversal detected: ../etc/passwd"},
-    {"field": "package_name", "message": "Invalid package name format"}
-  ]
-}
-```
-
-#### Response: `413 Payload Too Large`
-```json
-{
-  "error": "Request entity too large",
-  "max_size_bytes": 10485760,
-  "received_bytes": 15728640
-}
-```
+`400` invalid payload · `413` payload too large · `503` capacity reached (includes `Retry-After: 30`). No build record is created on `400`/`413`/`503`.
 
 ---
 
-### 1.2 Get Build Status
-`GET /builds/{build_id}`
+## 2. GET /builds/{build_id} — status
 
-Retrieve the current status of a build.
+Lifecycle reported honestly: `ACCEPTED` → `RUNNING` → `SUCCEEDED` | `FAILED`. No stage-level progress is advertised — the API cannot observe it.
 
-#### Path Parameters
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `build_id` | `string` | Unique build identifier |
+- **200 (in progress):** `build_id`, `status`, `submitted_at`, `started_at`
+- **200 (SUCCEEDED):** + `completed_at`, `duration_seconds`, `artifact` `{filename, size_bytes, sha256, download_url}`, `log_tail` (<= 4000 chars, host paths sanitized). After artifact expiry: `artifact_expired: true`, `artifact` omitted.
+- **200 (FAILED):** + `completed_at`, `duration_seconds`, `error`, `error_category`, `log_tail`
+- **404:** unknown build ID (also after record eviction, see §5)
 
-#### Response: `200 OK` (In Progress)
+---
+
+## 3. GET /builds/{build_id}/artifact — download APK
+
+- **200:** binary APK; `Content-Type: application/vnd.android.package-archive`; `Content-Disposition: attachment`; `X-SHA256: <checksum>`. Streamed — never buffered whole in API memory.
+- **404:** unknown build.
+- **409:** build is not `SUCCEEDED` (`RUNNING` = not ready; `FAILED` = no artifact was produced).
+- **410:** build succeeded but the artifact expired or was removed by the retention policy.
+
+---
+
+## 4. Status Codes
+
+| Code | Meaning |
+|---|---|
+| `200` | successful GET |
+| `202` | build accepted for execution |
+| `400` | validation failure (no record created) |
+| `404` | unknown/expired build ID |
+| `409` | artifact request on a non-succeeded build |
+| `410` | artifact existed but expired or was removed |
+| `413` | request body exceeds size limit |
+| `503` | admission capacity reached (no record created) |
+
+---
+
+## 5. Retention Semantics
+
+| Event | Effect |
+|---|---|
+| Artifact TTL (default 1h) | APK deleted; downloads → `410`; status shows `artifact_expired: true` |
+| Record TTL (default 24h) | record evicted; all endpoints → `404` |
+| Record cap (500) | oldest terminal records evicted FIFO |
+| Service restart | all state and artifacts lost (swept at startup) |
+
+---
+
+## 6. Error Categories
+
+Responses pass through the AL-5 worker vocabulary unchanged — the API does not define a second taxonomy:
+
+| Category | Origin |
+|---|---|
+| `KOTLIN_COMPILATION` | worker error classifier |
+| `JAVA_COMPILATION` | worker error classifier |
+| `RESOURCE_RESOLUTION` | worker error classifier |
+| `MANIFEST_MERGE` | worker error classifier |
+| `DEPENDENCY_RESOLUTION` | worker error classifier |
+| `GRADLE_CONFIGURATION` | worker error classifier |
+| `TIMEOUT` | worker timeout / adapter outer timeout |
+| `INVALID_INPUT` | worker materialization rejection |
+| `UNKNOWN` | unclassified worker or adapter failure |
+
+API-originated conditions (validation `400`, size `413`, admission `503`) never create build records and are reported as HTTP errors, not error categories.
+
+---
+
+## 7. Build IDs
+
+`bld_` + 16 lowercase hex characters, cryptographically random (`secrets.token_hex`). Timestamps are metadata (`submitted_at`), not part of the identifier.
+
+---
+
+## 8. Versioning & Evolution
+
+This contract is versioned independently of the implementation. Within `v1`, changes are backward-compatible additions. Breaking changes introduce `/api/v2` with a documented transition period. No promise of permanent stability is implied.
+
+---
+
+## 9. Example Failure Response (status endpoint)
+
 ```json
 {
-  "build_id": "bld_abc123def456",
-  "status": "BUILDING",
-  "submitted_at": "2025-01-15T10:30:00Z",
-  "started_at": "2025-01-15T10:30:05Z",
-  "progress": {
-    "current_stage": "BUILDING",
-    "stages_completed": ["ACCEPTED", "PREPARING"]
-  }
-}
-```
-
-#### Response: `200 OK` (Succeeded)
-```json
-{
-  "build_id": "bld_abc123def456",
-  "status": "SUCCEEDED",
-  "submitted_at": "2025-01-15T10:30:00Z",
-  "started_at": "2025-01-15T10:30:05Z",
-  "completed_at": "2025-01-15T10:30:45Z",
-  "duration_seconds": 40.2,
-  "artifact": {
-    "filename": "app-debug.apk",
-    "size_bytes": 813289,
-    "sha256": "ecdb86afb71783ebe8404d07331b4301ab1695382d612f1e4ff649b3838f669d",
-    "download_url": "/api/v1/builds/bld_abc123def456/artifact"
-  },
-  "log_tail": "BUILD SUCCESSFUL in 38s\n..."
-}
-```
-
-#### Response: `200 OK` (Failed)
-```json
-{
-  "build_id": "bld_abc123def456",
+  "build_id": "bld_9f2c4a1b7e3d5068",
   "status": "FAILED",
-  "submitted_at": "2025-01-15T10:30:00Z",
-  "started_at": "2025-01-15T10:30:05Z",
-  "completed_at": "2025-01-15T10:30:15Z",
-  "duration_seconds": 10.5,
+  "submitted_at": "2026-12-19T10:30:00+00:00",
+  "started_at": "2026-12-19T10:30:01+00:00",
+  "completed_at": "2026-12-19T10:30:19+00:00",
+  "duration_seconds": 18.3,
   "error": "Gradle execution failed with exit code 1",
-  "error_category": "KOTLIN_ERROR",
-  "log_tail": "e: file:///workspace/app/src/main/java/com/example/myapp/MainActivity.kt:15:5 Expecting member declaration\n..."
+  "error_category": "KOTLIN_COMPILATION",
+  "log_tail": "e: file:<workspace>/bld_.../app/src/main/java/...:15:5 ..."
 }
 ```
-
-#### Response: `404 Not Found`
-```json
-{
-  "error": "Build not found",
-  "build_id": "bld_nonexistent"
-}
-```
-
----
-
-### 1.3 Download Artifact
-`GET /builds/{build_id}/artifact`
-
-Download the built APK file.
-
-#### Path Parameters
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `build_id` | `string` | Unique build identifier |
-
-#### Response: `200 OK`
-```text
-Content-Type: application/vnd.android.package-archive
-Content-Disposition: attachment; filename="app-debug.apk"
-Content-Length: {size_bytes}
-X-SHA256: {sha256_hash}
-```
-Binary APK content.
-
-#### Response: `404 Not Found`
-```json
-{
-  "error": "Build not found",
-  "build_id": "bld_nonexistent"
-}
-```
-
-#### Response: `409 Conflict` (Build Not Complete)
-```json
-{
-  "error": "Artifact not ready",
-  "build_id": "bld_abc123def456",
-  "status": "BUILDING",
-  "message": "Build is still in progress"
-}
-```
-
-#### Response: `410 Gone` (Build Failed)
-```json
-{
-  "error": "Artifact not available",
-  "build_id": "bld_abc123def456",
-  "status": "FAILED",
-  "error_category": "KOTLIN_ERROR",
-  "message": "Build failed; no artifact produced"
-}
-```
-
----
-
-## 2. Common Response Codes
-| Code | Meaning | When |
-|------|---------|------|
-| `200` | Success | `GET` requests completed |
-| `202` | Accepted | Build submitted, processing |
-| `400` | Bad Request | Validation failed |
-| `404` | Not Found | Build ID doesn't exist |
-| `409` | Conflict | Artifact not ready |
-| `410` | Gone | Build failed, no artifact |
-| `413` | Payload Too Large | Request exceeds size limit |
-| `500` | Internal Error | Server error |
-| `503` | Service Unavailable | Build queue full |
-
----
-
-## 3. Data Models
-
-### `BuildStatus` (enum)
-```text
-ACCEPTED
-PREPARING
-BUILDING
-VERIFYING
-SUCCEEDED
-FAILED
-```
-
-### `ErrorCategory` (enum)
-```text
-KOTLIN_ERROR
-JAVA_ERROR
-MANIFEST_ERROR
-RESOURCE_ERROR
-TIMEOUT
-INVALID_INPUT
-UNKNOWN
-```
-
-### `BuildRecord` (internal)
-```python
-{
-  "build_id": "bld_abc123",
-  "status": "BUILDING",
-  "request": { ... },  # Original request
-  "result": { ... },   # Worker result (when complete)
-  "submitted_at": "2025-01-15T10:30:00Z",
-  "started_at": "2025-01-15T10:30:05Z",
-  "completed_at": null,
-  "future": <Future>   # Reference to executor future
-}
-```
-
----
-
-## 4. Build ID Format
-Build IDs are generated as: `bld_{timestamp}_{random}`
-
-Example: `bld_20250115_abc123def456`
-
-- `bld_`: Prefix for identification
-- `{timestamp}`: `YYYYMMDD_HHMMSS` (UTC)
-- `{random}`: 12-character random alphanumeric
-
----
-
-## 5. Rate Limits
-AL-6: No rate limiting implemented (single-instance, trusted network assumption)
-
-Future (AL-7+):
-- 10 builds per minute per client
-- 100 builds per day per client
-- Configurable via environment variables
-
----
-
-## 6. Versioning
-API version is in the URL path: `/api/v1/...`
-
-Current version: `v1`
-
-Breaking changes will increment the version: `/api/v2/...`
-
-API contract defined per AL-6 brief Section 3 (AL-6.3).
