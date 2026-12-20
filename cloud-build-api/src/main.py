@@ -44,7 +44,7 @@ TEMPLATE_DIR = os.getenv(
 )
 WRAPPER_DIR = os.getenv(
     "WRAPPER_DIR",
-    os.path.join(REPO_ROOT, "cloud-build-worker", "wrapper")
+    os.path.join(REPO_ROOT, "cloud-build-worker", "templates", "gradle_wrapper")
 )
 SCRATCH_ROOT = os.getenv(
     "SCRATCH_ROOT",

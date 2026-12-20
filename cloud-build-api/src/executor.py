@@ -255,6 +255,7 @@ class BuildExecutor:
                                     path=durable_artifact_path,
                                     status=ArtifactLifecycleStatus.AVAILABLE,
                                 )
+                                log_tail = _sanitize_log_lines(result.get("log_tail", []))
                             else:
                                 status = BuildStatus.FAILED
                                 error_msg = "Artifact integrity verification failed after storage promotion."
