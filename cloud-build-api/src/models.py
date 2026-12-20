@@ -1,5 +1,5 @@
 ﻿"""
-Data Models and Enums for AL-6 Cloud Build API.
+Data Models and Enums for Nomad Cloud Build API — AL-6 / AL-7.
 Pydantic v2 schemas for request validation, state tracking, and responses.
 """
 from enum import Enum
@@ -15,6 +15,13 @@ class BuildStatus(str, Enum):
     FAILED = "FAILED"
 
 
+class ArtifactLifecycleStatus(str, Enum):
+    AVAILABLE = "AVAILABLE"
+    EXPIRED = "EXPIRED"
+    MISSING = "MISSING"
+    DELETED = "DELETED"
+
+
 class ErrorEnvelope(BaseModel):
     code: str
     message: str
@@ -25,10 +32,14 @@ class ErrorResponse(BaseModel):
 
 
 class ArtifactMetadata(BaseModel):
+    artifact_id: Optional[str] = None
     filename: str
     size_bytes: int
     sha256: str
     path: Optional[str] = None
+    status: Optional[ArtifactLifecycleStatus] = ArtifactLifecycleStatus.AVAILABLE
+    created_at: Optional[str] = None
+    expires_at: Optional[str] = None
 
 
 class BuildRequest(BaseModel):
@@ -103,6 +114,7 @@ class BuildStatusResponse(BaseModel):
     artifact: Optional[ArtifactMetadata] = None
     artifact_download_url: Optional[str] = None
     artifact_expired: bool = False
+    artifact_lifecycle_status: Optional[ArtifactLifecycleStatus] = None
     error: Optional[str] = None
     error_category: Optional[str] = None
     log_tail: Optional[List[str]] = None

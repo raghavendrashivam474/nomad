@@ -39,10 +39,14 @@ class ArtifactRecord:
 
     def to_metadata(self) -> ArtifactMetadata:
         return ArtifactMetadata(
+            artifact_id=self.artifact_id,
             filename=self.filename,
             size_bytes=self.size_bytes,
             sha256=self.sha256,
             path=self.storage_path,
+            status=self.status,
+            created_at=self.created_at,
+            expires_at=self.expires_at,
         )
 
 
@@ -50,28 +54,41 @@ class BuildStore:
     """Thread-safe SQLite storage engine for builds and artifacts."""
 
     def __init__(self, db_path: str):
-        self.db_path = os.path.abspath(db_path)
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._lock = threading.RLock()
+        if db_path == ":memory:":
+            self.db_path = ":memory:"
+            self._is_memory = True
+            self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+            self._mem_conn.row_factory = sqlite3.Row
+            self._mem_conn.execute("PRAGMA foreign_keys = ON;")
+        else:
+            self.db_path = os.path.abspath(db_path)
+            os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+            self._is_memory = False
+            self._mem_conn = None
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
+        if self._is_memory:
+            return self._mem_conn
         conn = sqlite3.connect(
             self.db_path,
             timeout=10.0,
             check_same_thread=False,
-            isolation_level=None  # autocommit mode; explicit BEGIN/COMMIT used where needed
+            isolation_level=None
         )
         conn.row_factory = sqlite3.Row
-        # Enable WAL mode, busy timeout, and foreign key enforcement
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         return conn
 
+    def _release_connection(self, conn: sqlite3.Connection):
+        if not self._is_memory:
+            conn.close()
+
     def _init_db(self):
-        """Create schema tables and indexes if they do not exist."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -120,7 +137,7 @@ class BuildStore:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_status ON artifacts(status);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_expires ON artifacts(expires_timestamp);")
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def try_admit_build(
         self,
@@ -136,14 +153,13 @@ class BuildStore:
         max_in_flight: int = 4,
         max_records: int = 500,
     ) -> Tuple[bool, str]:
-        """Atomically check admission limits and insert ACCEPTED record."""
         with self._lock:
             conn = self._get_connection()
             try:
                 conn.execute("BEGIN IMMEDIATE;")
-                # Check in-flight builds
                 cursor = conn.execute(
-                    "SELECT status, COUNT(*) as cnt FROM builds WHERE status IN ('ACCEPTED', 'RUNNING') GROUP BY status;"
+                    "SELECT status, COUNT(*) as cnt FROM builds WHERE status IN ('ACCEPTED', 'RUNNING') AND build_id != ? GROUP BY status;",
+                    (build_id,)
                 )
                 rows = cursor.fetchall()
                 active = 0
@@ -159,7 +175,6 @@ class BuildStore:
                     conn.execute("ROLLBACK;")
                     return False, f"Build server capacity reached ({active} active, {queued} queued, max in-flight {max_in_flight}). Retry later."
 
-                # FIFO record eviction if total records reach capacity
                 cursor = conn.execute("SELECT COUNT(*) as total FROM builds;")
                 total = cursor.fetchone()["total"]
                 if total >= max_records:
@@ -174,7 +189,7 @@ class BuildStore:
                     """, (excess,))
 
                 conn.execute("""
-                    INSERT INTO builds (
+                    INSERT OR REPLACE INTO builds (
                         build_id, status, project_name, package_name, version_code, version_name,
                         timeout_seconds, clean_workspace, created_at, created_timestamp
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -200,10 +215,56 @@ class BuildStore:
                 logger.error(f"Failed to admit build {build_id}: {e}")
                 raise
             finally:
-                conn.close()
+                self._release_connection(conn)
+
+    def get_all_builds(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                cursor = conn.execute("""
+                    SELECT 
+                        b.*,
+                        a.artifact_id, a.filename as art_filename, a.size_bytes as art_size_bytes,
+                        a.sha256 as art_sha256, a.storage_path as art_storage_path,
+                        a.status as art_status, a.expires_at as art_expires_at,
+                        a.expires_timestamp as art_expires_timestamp
+                    FROM builds b
+                    LEFT JOIN artifacts a ON b.build_id = a.build_id
+                    ORDER BY b.created_timestamp ASC;
+                """)
+                rows = cursor.fetchall()
+                results = []
+                for row in rows:
+                    d = dict(row)
+                    d["clean_workspace"] = bool(d["clean_workspace"])
+                    if d.get("log_tail"):
+                        try:
+                            d["log_tail"] = json.loads(d["log_tail"])
+                        except Exception:
+                            d["log_tail"] = [d["log_tail"]]
+                    else:
+                        d["log_tail"] = []
+
+                    if d.get("artifact_id"):
+                        d["artifact"] = ArtifactRecord(
+                            artifact_id=d["artifact_id"],
+                            build_id=d["build_id"],
+                            filename=d["art_filename"],
+                            size_bytes=d["art_size_bytes"],
+                            sha256=d["art_sha256"],
+                            storage_path=d["art_storage_path"],
+                            status=ArtifactLifecycleStatus(d["art_status"]),
+                            expires_at=d["art_expires_at"],
+                            expires_timestamp=d["art_expires_timestamp"],
+                        )
+                    else:
+                        d["artifact"] = None
+                    results.append(d)
+                return results
+            finally:
+                self._release_connection(conn)
 
     def get_build(self, build_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve build record joined with artifact metadata."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -248,7 +309,7 @@ class BuildStore:
                     d["artifact"] = None
                 return d
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def mark_running(self, build_id: str, started_at_iso: str, started_timestamp: float, scratch_dir: str, output_dir: str):
         with self._lock:
@@ -264,7 +325,7 @@ class BuildStore:
                     WHERE build_id = ?;
                 """, (BuildStatus.RUNNING.value, started_at_iso, started_timestamp, scratch_dir, output_dir, build_id))
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def mark_finished(
         self,
@@ -302,10 +363,9 @@ class BuildStore:
                     build_id
                 ))
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def register_artifact(self, artifact: ArtifactRecord):
-        """Atomically register a verified durable artifact."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -329,7 +389,7 @@ class BuildStore:
                     artifact.expires_timestamp
                 ))
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def update_artifact_status(self, build_id: str, status: ArtifactLifecycleStatus):
         with self._lock:
@@ -339,10 +399,9 @@ class BuildStore:
                     UPDATE artifacts SET status = ? WHERE build_id = ?;
                 """, (status.value, build_id))
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def get_expired_artifacts(self, now_timestamp: float) -> List[ArtifactRecord]:
-        """Fetch all AVAILABLE artifacts whose expires_timestamp has passed."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -368,10 +427,9 @@ class BuildStore:
                     ))
                 return results
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def get_available_artifacts(self) -> List[ArtifactRecord]:
-        """Fetch all AVAILABLE artifacts for startup disk reconciliation."""
         with self._lock:
             conn = self._get_connection()
             try:
@@ -396,13 +454,9 @@ class BuildStore:
                     for r in rows
                 ]
             finally:
-                conn.close()
+                self._release_connection(conn)
 
     def recover_interrupted_builds(self, finished_at_iso: str, finished_timestamp: float) -> int:
-        """
-        On startup, mark any builds that were left in ACCEPTED or RUNNING
-        prior to server restart as FAILED (ADR-007).
-        """
         with self._lock:
             conn = self._get_connection()
             try:
@@ -437,4 +491,4 @@ class BuildStore:
                     "total_tracked_builds": row["total"] or 0,
                 }
             finally:
-                conn.close()
+                self._release_connection(conn)

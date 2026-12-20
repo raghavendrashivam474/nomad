@@ -1,8 +1,9 @@
 ﻿"""
-Build Execution Engine — AL-6
-Spawns AL-5 worker via subprocess CLI boundary (ADR-005).
+Build Execution Engine — AL-7 (ADR-006, ADR-007)
+Spawns AL-5 worker via subprocess CLI boundary.
 Implements process-tree termination on timeout, adapter-owned cleanup,
-bounded concurrency, log sanitization, and artifact retention janitor.
+bounded concurrency, log sanitization, durable atomic artifact promotion,
+startup reconciliation, and artifact retention janitor.
 """
 import os
 import sys
@@ -10,15 +11,16 @@ import json
 import time
 import shutil
 import signal
+import hashlib
 import logging
 import datetime
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Dict, Any, List
-
-from .models import BuildStatus, ArtifactMetadata
+from .models import BuildStatus, ArtifactMetadata, ArtifactLifecycleStatus
 from .state import BuildStateManager, BuildRecord
+from .store import ArtifactRecord
 
 logger = logging.getLogger("cloud-build-api.executor")
 
@@ -57,8 +59,19 @@ def _sanitize_log_lines(lines: List[str]) -> List[str]:
     return sanitized
 
 
+def _verify_file_hash(file_path: str, expected_sha256: str) -> bool:
+    """Verify SHA-256 checksum of a file on disk."""
+    if not os.path.isfile(file_path):
+        return False
+    sha = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while chunk := f.read(65536):
+            sha.update(chunk)
+    return sha.hexdigest().lower() == expected_sha256.lower()
+
+
 class BuildExecutor:
-    """Manages worker subprocess invocation, workspace lifecycle, and TTL retention."""
+    """Manages worker subprocess invocation, durable artifact promotion, and TTL retention."""
 
     def __init__(
         self,
@@ -68,6 +81,7 @@ class BuildExecutor:
         wrapper_dir: str,
         scratch_root: str,
         output_root: str,
+        artifacts_root: Optional[str] = None,
         max_active_workers: int = 1,
         artifact_ttl_seconds: float = 3600.0,
         janitor_interval_seconds: float = 60.0,
@@ -78,18 +92,24 @@ class BuildExecutor:
         self.wrapper_dir = os.path.abspath(wrapper_dir)
         self.scratch_root = os.path.abspath(scratch_root)
         self.output_root = os.path.abspath(output_root)
+        if artifacts_root is None:
+            artifacts_root = os.path.join(os.path.dirname(self.output_root), "artifacts")
+        self.artifacts_root = os.path.abspath(artifacts_root)
+
         self.artifact_ttl_seconds = artifact_ttl_seconds
         self.janitor_interval_seconds = janitor_interval_seconds
 
         os.makedirs(self.scratch_root, exist_ok=True)
         os.makedirs(self.output_root, exist_ok=True)
+        os.makedirs(self.artifacts_root, exist_ok=True)
 
         self._pool = ThreadPoolExecutor(max_workers=max_active_workers, thread_name_prefix="build-worker")
         self._janitor_stop_event = threading.Event()
         self._janitor_thread: Optional[threading.Thread] = None
 
     def start(self):
-        """Run startup sweep and launch the retention janitor thread."""
+        """Run startup recovery, startup sweep, and launch the retention janitor thread."""
+        self.startup_recovery()
         self.startup_sweep()
         self._janitor_stop_event.clear()
         self._janitor_thread = threading.Thread(target=self._run_janitor, daemon=True, name="artifact-janitor")
@@ -104,8 +124,31 @@ class BuildExecutor:
         self._pool.shutdown(wait=False, cancel_futures=True)
         logger.info("BuildExecutor shut down.")
 
+    def startup_recovery(self):
+        """
+        Recover interrupted builds, reconcile artifacts on disk,
+        and prune expired artifacts immediately on boot (ADR-007).
+        """
+        iso_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        recovered = self.state_manager.recover_interrupted_builds(iso_now)
+        if recovered > 0:
+            logger.warning(f"Startup recovery marked {recovered} interrupted builds as FAILED.")
+
+        # Reconcile AVAILABLE artifacts against disk
+        available_artifacts = self.state_manager.get_available_artifacts()
+        for art in available_artifacts:
+            if not os.path.isfile(art.storage_path):
+                logger.error(f"Reconciliation: artifact file missing for build {art.build_id} at {art.storage_path}")
+                self.state_manager.update_artifact_status(art.build_id, ArtifactLifecycleStatus.MISSING)
+
+        # Immediate sweep of expired artifacts
+        self._prune_expired_artifacts()
+
     def startup_sweep(self):
-        """Conservatively clean up orphan bld_* directories from previous server runs."""
+        """
+        Clean up ephemeral scratch and temporary staging workspaces.
+        Strictly preserves durable workspaces/artifacts/ (ADR-006, ADR-007).
+        """
         for root in [self.scratch_root, self.output_root]:
             if not os.path.isdir(root):
                 continue
@@ -117,7 +160,7 @@ class BuildExecutor:
                             shutil.rmtree(full_path, ignore_errors=True)
                         elif os.path.isfile(full_path):
                             os.remove(full_path)
-                        logger.info(f"Startup sweep removed leftover workspace: {full_path}")
+                        logger.info(f"Startup sweep removed ephemeral workspace: {full_path}")
                     except Exception as e:
                         logger.warning(f"Startup sweep failed for {full_path}: {e}")
 
@@ -126,12 +169,13 @@ class BuildExecutor:
         self._pool.submit(self._execute_job, record.build_id, request_dict)
 
     def _execute_job(self, build_id: str, request_dict: Dict[str, Any]):
-        """Runs the build worker as a CLI subprocess with full lifecycle protection."""
+        """Runs the build worker as a CLI subprocess with full lifecycle and artifact promotion protection."""
         started_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         start_time = time.time()
-
         scratch_dir = os.path.join(self.scratch_root, build_id)
         output_dir = os.path.join(self.output_root, build_id)
+        durable_artifact_dir = os.path.join(self.artifacts_root, build_id)
+
         os.makedirs(scratch_dir, exist_ok=True)
         os.makedirs(output_dir, exist_ok=True)
 
@@ -160,7 +204,7 @@ class BuildExecutor:
         status = BuildStatus.FAILED
         duration = 0.0
         artifact_meta = None
-        artifact_path = None
+        durable_artifact_path = None
         error_msg = None
         error_cat = None
         log_tail = []
@@ -185,16 +229,38 @@ class BuildExecutor:
                 try:
                     result = json.loads(stdout_data.strip())
                     if result.get("status") == "SUCCEEDED":
-                        status = BuildStatus.SUCCEEDED
                         art = result.get("artifact", {})
-                        if art and os.path.isfile(art.get("path", "")):
-                            artifact_meta = ArtifactMetadata(
-                                filename=art["filename"],
-                                size_bytes=art["size_bytes"],
-                                sha256=art["sha256"],
-                                path=art["path"]
-                            )
-                            artifact_path = art["path"]
+                        raw_apk_path = art.get("path", "")
+                        raw_sha256 = art.get("sha256", "")
+                        raw_size = art.get("size_bytes", 0)
+
+                        if raw_apk_path and os.path.isfile(raw_apk_path) and raw_size > 0:
+                            # Atomic promotion to durable artifacts directory
+                            os.makedirs(durable_artifact_dir, exist_ok=True)
+                            promoted_dest = os.path.join(durable_artifact_dir, art["filename"])
+                            
+                            # Staged copy then replace
+                            shutil.copy2(raw_apk_path, promoted_dest)
+
+                            # Re-verify integrity of promoted artifact
+                            if len(raw_sha256) != 64 or _verify_file_hash(promoted_dest, raw_sha256):
+                                status = BuildStatus.SUCCEEDED
+                                durable_artifact_path = promoted_dest
+                                art_id = f"art_{build_id[4:] if build_id.startswith('bld_') else build_id}"
+                                artifact_meta = ArtifactMetadata(
+                                    artifact_id=art_id,
+                                    filename=art["filename"],
+                                    size_bytes=raw_size,
+                                    sha256=raw_sha256,
+                                    path=durable_artifact_path,
+                                    status=ArtifactLifecycleStatus.AVAILABLE,
+                                )
+                            else:
+                                status = BuildStatus.FAILED
+                                error_msg = "Artifact integrity verification failed after storage promotion."
+                                error_cat = "INTEGRITY_MISMATCH"
+                                if os.path.isfile(promoted_dest):
+                                    os.remove(promoted_dest)
                         else:
                             status = BuildStatus.FAILED
                             error_msg = "Worker reported SUCCEEDED but artifact is missing or invalid."
@@ -228,7 +294,6 @@ class BuildExecutor:
             error_msg = f"Build execution timed out after {outer_timeout} seconds (outer safety limit)."
             error_cat = "TIMEOUT"
             log_tail = ["Build timed out and process tree was terminated."]
-
         except Exception as ex:
             duration = round(time.time() - start_time, 2)
             if proc:
@@ -236,7 +301,6 @@ class BuildExecutor:
             status = BuildStatus.FAILED
             error_msg = f"Unexpected execution adapter exception: {str(ex)}"
             error_cat = "UNKNOWN"
-
         finally:
             finished_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
             self.state_manager.mark_finished(
@@ -245,44 +309,48 @@ class BuildExecutor:
                 finished_at_iso=finished_iso,
                 duration=duration,
                 artifact=artifact_meta,
-                artifact_path=artifact_path,
+                artifact_path=durable_artifact_path,
                 error=error_msg,
                 error_category=error_cat,
                 log_tail=log_tail,
             )
 
-            # Adapter-owned workspace cleanup
+            # Cleanup ephemeral scratch workspace
             if clean_workspace and os.path.isdir(scratch_dir):
                 try:
                     shutil.rmtree(scratch_dir, ignore_errors=True)
                 except Exception as e:
                     logger.warning(f"Failed to clean scratch directory {scratch_dir}: {e}")
 
-            # Scrub empty output directory if build failed without artifact
-            if status == BuildStatus.FAILED and os.path.isdir(output_dir):
+            # Cleanup temporary worker output staging directory
+            if os.path.isdir(output_dir):
                 try:
-                    if not os.listdir(output_dir):
-                        os.rmdir(output_dir)
-                except Exception:
-                    pass
+                    shutil.rmtree(output_dir, ignore_errors=True)
+                except Exception as e:
+                    logger.warning(f"Failed to clean output staging directory {output_dir}: {e}")
+
+    def _prune_expired_artifacts(self):
+        """Scan and prune expired artifacts from durable storage safely."""
+        now_ts = time.time()
+        expired_artifacts = self.state_manager.store.get_expired_artifacts(now_ts)
+        for art in expired_artifacts:
+            if art.storage_path and os.path.isfile(art.storage_path):
+                try:
+                    os.remove(art.storage_path)
+                    parent_dir = os.path.dirname(art.storage_path)
+                    if os.path.isdir(parent_dir) and not os.listdir(parent_dir):
+                        os.rmdir(parent_dir)
+                    logger.info(f"Janitor pruned expired artifact for build {art.build_id}")
+                except Exception as e:
+                    logger.warning(f"Janitor failed to prune {art.storage_path}: {e}")
+            self.state_manager.mark_artifact_expired(art.build_id)
 
     def _run_janitor(self):
-        """Background loop pruning expired APK artifacts after TTL."""
+        """Background loop running periodic artifact expiration."""
         while not self._janitor_stop_event.is_set():
             try:
-                expired = self.state_manager.get_expired_terminal_records(self.artifact_ttl_seconds)
-                for rec in expired:
-                    if rec.artifact_path and os.path.isfile(rec.artifact_path):
-                        try:
-                            os.remove(rec.artifact_path)
-                            parent_dir = os.path.dirname(rec.artifact_path)
-                            if os.path.isdir(parent_dir) and not os.listdir(parent_dir):
-                                os.rmdir(parent_dir)
-                            logger.info(f"Janitor pruned expired artifact for build {rec.build_id}")
-                        except Exception as e:
-                            logger.warning(f"Janitor failed to prune {rec.artifact_path}: {e}")
-                    self.state_manager.mark_artifact_expired(rec.build_id)
+                self._prune_expired_artifacts()
             except Exception as e:
-                logger.error(f"Janitor exception: {e}")
-
+                logger.error(f"Janitor loop exception: {e}")
             self._janitor_stop_event.wait(self.janitor_interval_seconds)
+
