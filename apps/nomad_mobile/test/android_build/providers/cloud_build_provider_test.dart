@@ -6,7 +6,6 @@ import 'package:nomad_core/nomad_core.dart';
 import 'package:nomad_mobile/android_build/artifact_manager.dart';
 import 'package:nomad_mobile/android_build/build_result.dart';
 import 'package:nomad_mobile/android_build/providers/build_provider.dart';
-import 'package:nomad_mobile/android_build/providers/cloud_build_api_client.dart';
 import 'package:nomad_mobile/android_build/providers/cloud_build_provider.dart';
 import 'package:path/path.dart' as p;
 
@@ -46,7 +45,7 @@ void main() {
       serverUri = Uri.parse('http://${server.address.host}:${server.port}');
       tempDir = await Directory.systemTemp.createTemp('nomad_cloud_test_');
       artifactManager = ArtifactManager(baseDirectory: Directory(p.join(tempDir.path, 'artifacts')));
-      testProjectId = EntityId('proj_test123');
+      testProjectId = const EntityId('proj_test123');
     });
 
     tearDown(() async {
@@ -140,7 +139,7 @@ void main() {
 
       final fakeWorkspace = FakeWorkspaceRepo([
         FileNode(
-          id: EntityId('file_1'),
+          id: const EntityId('file_1'),
           projectId: testProjectId,
           name: 'AndroidManifest.xml',
           type: FileNodeType.file,

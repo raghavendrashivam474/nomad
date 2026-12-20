@@ -1,5 +1,4 @@
 ﻿import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Result of an export operation via SAF.

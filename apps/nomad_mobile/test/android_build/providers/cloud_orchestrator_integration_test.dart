@@ -48,7 +48,7 @@ void main() {
       cloudUri = Uri.parse('http://${cloudServer.address.host}:${cloudServer.port}');
       tempDir = await Directory.systemTemp.createTemp('nomad_orch_test_');
       artifactManager = ArtifactManager(baseDirectory: Directory(p.join(tempDir.path, 'artifacts')));
-      testProjectId = EntityId('proj_orch_123');
+      testProjectId = const EntityId('proj_orch_123');
     });
 
     tearDown(() async {
