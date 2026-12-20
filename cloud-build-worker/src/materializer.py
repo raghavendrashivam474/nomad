@@ -1,4 +1,4 @@
-"""
+﻿"""
 Project Materializer — AL-5
 Materializes an Android project into an isolated workspace from template & inputs.
 Safeguards against path traversal and unsafe inputs.
@@ -7,14 +7,19 @@ import os
 import shutil
 from typing import Dict, Any
 
+
 class MaterializationError(Exception):
     pass
 
+
 def safe_relpath(path_str: str) -> str:
+    if path_str.startswith(("/", "\\")) or ":" in path_str:
+        raise MaterializationError(f"Unsafe file path rejected (absolute path): {path_str}")
     normalized = os.path.normpath(path_str)
-    if normalized.startswith("..") or os.path.isabs(normalized):
+    if normalized.startswith("..") or os.path.isabs(normalized) or normalized.startswith(("/", "\\")):
         raise MaterializationError(f"Unsafe file path rejected (path traversal): {path_str}")
     return normalized
+
 
 def materialize_project(
     workspace_dir: str,

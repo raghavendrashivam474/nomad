@@ -1,7 +1,7 @@
 ﻿"""
-Nomad Cloud Build API Server — AL-6
-Minimal HTTP API exposing AL-5 cloud build worker.
-FastAPI application with bounded admission, honest lifecycle, and streaming artifacts.
+Nomad Cloud Build API Server — AL-7 (ADR-006, ADR-007)
+FastAPI application with bounded admission, SQLite persistence,
+durable artifact delivery, and deterministic lifecycle states.
 """
 import os
 import secrets
@@ -9,11 +9,9 @@ import logging
 import datetime
 from contextlib import asynccontextmanager
 from typing import Optional
-
 from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
-
 from .models import (
     BuildRequest,
     BuildAcceptedResponse,
@@ -22,6 +20,7 @@ from .models import (
     ErrorResponse,
     ErrorEnvelope,
     BuildStatus,
+    ArtifactLifecycleStatus,
 )
 from .state import BuildStateManager, BuildRecord
 from .executor import BuildExecutor
@@ -34,6 +33,7 @@ logger = logging.getLogger("cloud-build-api")
 
 # Configuration resolution
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 WORKER_SCRIPT = os.getenv(
     "WORKER_SCRIPT_PATH",
     os.path.join(REPO_ROOT, "cloud-build-worker", "src", "worker.py")
@@ -54,12 +54,21 @@ OUTPUT_ROOT = os.getenv(
     "OUTPUT_ROOT",
     os.path.join(REPO_ROOT, "cloud-build-api", "workspaces", "outputs")
 )
+ARTIFACTS_ROOT = os.getenv(
+    "ARTIFACTS_ROOT",
+    os.path.join(REPO_ROOT, "cloud-build-api", "workspaces", "artifacts")
+)
+NOMAD_DB_PATH = os.getenv(
+    "NOMAD_DB_PATH",
+    os.path.join(REPO_ROOT, "cloud-build-api", "workspaces", "nomad_builds.db")
+)
 
 MAX_ACTIVE_WORKERS = int(os.getenv("MAX_ACTIVE_WORKERS", "1"))
 MAX_IN_FLIGHT = int(os.getenv("MAX_IN_FLIGHT", "4"))
 ARTIFACT_TTL_SECONDS = float(os.getenv("ARTIFACT_TTL_SECONDS", "3600"))
 
 state_mgr = BuildStateManager(
+    db_path=NOMAD_DB_PATH,
     max_records=500,
     max_active=MAX_ACTIVE_WORKERS,
     max_in_flight=MAX_IN_FLIGHT
@@ -72,6 +81,7 @@ executor = BuildExecutor(
     wrapper_dir=WRAPPER_DIR,
     scratch_root=SCRATCH_ROOT,
     output_root=OUTPUT_ROOT,
+    artifacts_root=ARTIFACTS_ROOT,
     max_active_workers=MAX_ACTIVE_WORKERS,
     artifact_ttl_seconds=ARTIFACT_TTL_SECONDS,
 )
@@ -96,7 +106,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Nomad Cloud Build API",
     version="1.0.0-AL6",
-    description="HTTP API gateway for remote Android compilation via AL-5 worker",
+    description="HTTP API gateway for remote Android compilation & durable artifact lifecycle",
     lifespan=lifespan,
 )
 
@@ -136,7 +146,6 @@ def get_health():
 def create_build(req: BuildRequest, request: Request):
     build_id = f"bld_{secrets.token_hex(8)}"
     created_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
     record = BuildRecord(
         build_id=build_id,
         status=BuildStatus.ACCEPTED,
@@ -160,7 +169,6 @@ def create_build(req: BuildRequest, request: Request):
 
     base_url = str(request.base_url).rstrip("/")
     poll_url = f"{base_url}/api/v1/builds/{build_id}"
-
     executor.submit_build(record, req.model_dump())
 
     return BuildAcceptedResponse(
@@ -184,9 +192,8 @@ def get_build_status(build_id: str, request: Request):
         return _json_error(
             status_code=status.HTTP_404_NOT_FOUND,
             code="BUILD_NOT_FOUND",
-            message=f"Build ID '{build_id}' was not found or was invalidated by server restart."
+            message=f"Build ID '{build_id}' was not found."
         )
-
     base_url = str(request.base_url).rstrip("/")
     return rec.to_status_response(base_url)
 
@@ -216,15 +223,16 @@ def download_artifact(build_id: str):
             message=f"Cannot download artifact for build with status '{rec.status.value}'."
         )
 
-    if rec.artifact_expired:
+    if rec.artifact_expired or rec.artifact_status == ArtifactLifecycleStatus.EXPIRED:
         return _json_error(
             status_code=status.HTTP_410_GONE,
             code="ARTIFACT_EXPIRED",
             message=f"Artifact retention period has expired for build '{build_id}'."
         )
 
-    if not rec.artifact_path or not os.path.isfile(rec.artifact_path):
+    if rec.artifact_status == ArtifactLifecycleStatus.MISSING or not rec.artifact_path or not os.path.isfile(rec.artifact_path):
         logger.error(f"Artifact integrity failure: Build {build_id} marked SUCCEEDED but file missing at {rec.artifact_path}")
+        state_mgr.update_artifact_status(build_id, ArtifactLifecycleStatus.MISSING)
         return _json_error(
             status_code=status.HTTP_404_NOT_FOUND,
             code="ARTIFACT_MISSING",
@@ -241,3 +249,4 @@ def download_artifact(build_id: str):
         filename=rec.artifact.filename if rec.artifact else f"{build_id}.apk",
         headers=headers,
     )
+
