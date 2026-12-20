@@ -64,8 +64,12 @@ class AndroidBuildController extends ChangeNotifier {
   }
 
   /// Starts building [projectId]. Returns the final [BuildResult].
+  /// Optionally targets a specific [targetProviderType] (e.g. Cloud vs Companion).
   /// Throws [StateError] if another build is already in progress.
-  Future<BuildResult> startBuild(EntityId projectId) async {
+  Future<BuildResult> startBuild(
+    EntityId projectId, {
+    BuildProviderType? targetProviderType,
+  }) async {
     if (isBusy) {
       throw StateError('A build is already in progress');
     }
@@ -83,7 +87,10 @@ class AndroidBuildController extends ChangeNotifier {
       _statusMessage = 'Compiling Android APK...';
       notifyListeners();
 
-      final result = await provider.build(BuildRequest(projectId: projectId));
+      final result = await provider.build(BuildRequest(
+        projectId: projectId,
+        targetProviderType: targetProviderType,
+      ));
       _lastResult = result;
 
       switch (result.status) {
