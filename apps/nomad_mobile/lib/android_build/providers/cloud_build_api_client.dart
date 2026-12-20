@@ -1,7 +1,6 @@
 ﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:path/path.dart' as p;
 
 /// Structured exception representing a failure returned by or communicating with the Cloud Build API.
 class CloudApiException implements Exception {
