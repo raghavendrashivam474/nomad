@@ -42,7 +42,8 @@ Do NOT assume AndroidX FileProvider is immediately usable. The developer MUST ve
 - [ ] No conflicting provider declarations exist from Flutter plugins.
 - [ ] Manifest merge behavior does not override or duplicate the provider.
 - [ ] Provider authority \com.nomadlab.nomad_mobile.fileprovider\ is unique and matches exactly between manifest and Kotlin code.
-- [ ] \es/xml/nomad_file_paths.xml\ is correctly configured and referenced.
+- [ ] \
+es/xml/nomad_file_paths.xml\ is correctly configured and referenced.
 
 ### 2.2 SAF Export — Activity Lifecycle (§Reviewer-B)
 \ACTION_CREATE_DOCUMENT\ is asynchronous. The native implementation MUST handle:
@@ -73,7 +74,7 @@ omad_builds/\).
 - [ ] Never mark an artifact as "installed" merely because the installer intent was launched.
 
 ### 2.5 ArtifactManager Extensions — Investigate First (§Reviewer-E)
-Before implementing \deleteArtifact()\ or \erifyArtifactSha256()\:
+Before implementing \deleteArtifact()\ or \verifyArtifactSha256()\:
 - [ ] Inspect whether equivalent operations already exist in the codebase.
 - [ ] Deletion MUST be scoped to the project's artifact directory.
 - [ ] Deletion MUST NOT accept an arbitrary filesystem path without validating ownership.
@@ -88,7 +89,7 @@ This is the largest unresolved architectural question. Before building any histo
 - [ ] Determine how missing files are reconciled (file deleted externally).
 - [ ] Determine whether local, companion, and cloud builds expose compatible artifact information.
 - [ ] **Do NOT introduce a separate database until this investigation is complete.**
-- [ ] Current \ApkArtifact\ metadata: \projectId\, \ilePath\, \yteSize\, \modifiedAt\, \ileName\.
+- [ ] Current \ApkArtifact\ metadata: \projectId\, \filePath\, \byteSize\, \modifiedAt\, \fileName\.
 - [ ] Build ID is NOT currently stored in \ApkArtifact\. Evaluate whether filename parsing or a new field is needed.
 
 ---
@@ -121,7 +122,8 @@ AL10.1 (Platform + Export) ──► AL10.2 (Install) ──► AL10.3 (Share) �
 ### AL10.1 — Android Platform Foundation & Export
 1. Verify FileProvider availability (§2.1 checklist).
 2. Configure \AndroidManifest.xml\: FileProvider declaration, \REQUEST_INSTALL_PACKAGES\.
-3. Create \es/xml/nomad_file_paths.xml\ with scoped \<cache-path>\.
+3. Create \
+es/xml/nomad_file_paths.xml\ with scoped \<cache-path>\.
 4. Register MethodChannel \com.nomadlab.nomad_mobile/artifact_delivery\ in \MainActivity.kt\.
 5. Implement SAF export: \exportArtifact(sourcePath, suggestedName)\ with bounded-buffer streaming.
 6. Implement path security validation (§2.3 checklist).
@@ -140,7 +142,7 @@ AL10.1 (Platform + Export) ──► AL10.2 (Install) ──► AL10.3 (Share) �
 
 ### AL10.3 — Native Sharing
 1. Implement \shareArtifact(filePath, title)\ with content URI.
-2. Configure \Intent.ACTION_SEND\ with \pplication/vnd.android.package-archive\ MIME.
+2. Configure \Intent.ACTION_SEND\ with \application/vnd.android.package-archive\ MIME.
 3. Grant temporary read URI permission.
 4. Handle missing share targets gracefully.
 5. Ensure source artifact remains intact after sharing.

@@ -110,3 +110,8 @@ When working on a sprint:
 2. If you add a UI view (e.g., Build History Screen), add it under `lib/ui/`.
 3. If you introduce new models or database tables, document their location.
 4. Keep file paths exact so search tools and onboarding developers find them instantly.
+## Sprint AL-10: Mobile Artifact Delivery (status: implemented, device validation open)
+- Docs: `docs/phases/phase-AL/AL10/` (audit, plan, integration guide, defect register, test report, completion report)
+- Native: `MainActivity.kt` (SAF export, FileProvider install, share), `res/xml/nomad_file_paths.xml`
+- Dart: `lib/android_build/artifact_delivery_service.dart`, `lib/android_build/artifact_manager.dart` (`deleteArtifact`)
+- UI: `lib/ui/android/build_history_sheet.dart`; entry points in `build_diagnostics_sheet.dart` and `workspace_view.dart`
