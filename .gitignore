@@ -53,3 +53,15 @@ coverage/
 
 # Generated builds
 dist/
+
+# Python / Cloud Build API runtime
+__pycache__/
+*.py[cod]
+*.class
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+cloud-build-api/workspaces/
+cloud-build-worker/workspaces/
+
