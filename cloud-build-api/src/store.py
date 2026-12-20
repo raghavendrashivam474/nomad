@@ -492,3 +492,12 @@ class BuildStore:
                 }
             finally:
                 self._release_connection(conn)
+
+    def close(self):
+        """Close any persistent in-memory connection if open."""
+        if self._mem_conn:
+            try:
+                self._mem_conn.close()
+            except Exception:
+                pass
+            self._mem_conn = None
