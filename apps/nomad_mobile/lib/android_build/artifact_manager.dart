@@ -145,7 +145,7 @@ class ArtifactManager {
         p.normalize(filePath) != p.normalize(projectDirPath)) {
       throw ArgumentError(
         'Cannot delete artifact outside project directory. '
-        'Expected within: \, Got: \',
+        'Expected within: $projectDirPath, Got: $filePath',
       );
     }
 

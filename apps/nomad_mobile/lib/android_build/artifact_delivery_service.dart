@@ -89,7 +89,7 @@ class AndroidArtifactDeliveryService implements ArtifactDeliveryService {
       return ExportResult(
         success: false,
         cancelled: false,
-        message: 'Unexpected error: \',
+        message: 'Unexpected error: $e',
       );
     }
   }
@@ -119,7 +119,7 @@ class AndroidArtifactDeliveryService implements ArtifactDeliveryService {
         launched: false,
         requiresPermission: false,
         cancelled: false,
-        message: 'Unexpected error: \',
+        message: 'Unexpected error: $e',
       );
     }
   }
@@ -143,7 +143,7 @@ class AndroidArtifactDeliveryService implements ArtifactDeliveryService {
     } catch (e) {
       return ShareResult(
         launched: false,
-        message: 'Unexpected error: \',
+        message: 'Unexpected error: $e',
       );
     }
   }
