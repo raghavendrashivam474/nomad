@@ -105,6 +105,7 @@ void main() {
     );
 
     expect(find.byKey(const Key('close_diagnostics_button')), findsOneWidget);
+    expect(find.byKey(const Key('open_build_history_button')), findsOneWidget);
     expect(find.text('Build Succeeded'), findsOneWidget);
     expect(find.text('ADB Devices:'), findsOneWidget);
     expect(find.text('Pixel_7 (emulator-5554)'), findsOneWidget);

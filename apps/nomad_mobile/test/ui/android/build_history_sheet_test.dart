@@ -37,6 +37,14 @@ class FakeArtifactDeliveryService implements ArtifactDeliveryService {
   Future<bool> openInstallPermissionSettings() async => true;
 }
 
+Future<void> settleRealIo(WidgetTester tester) async {
+  for (var i = 0; i < 12; i++) {
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    });
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
 void main() {
   late Directory tempDir;
   late ArtifactManager manager;
@@ -68,7 +76,7 @@ void main() {
       ),
     );
 
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
 
     expect(find.text('Build History & Artifacts'), findsOneWidget);
     expect(find.text('No build artifacts yet'), findsOneWidget);
@@ -76,14 +84,17 @@ void main() {
 
   testWidgets('renders artifacts and triggers install, export, share, delete', (tester) async {
     // Create a dummy APK
-    final dummyApkDir = await Directory.systemTemp.createTemp('dummy_apk_');
-    final dummyApk = File(p.join(dummyApkDir.path, 'app-debug.apk'));
-    await dummyApk.writeAsString('FAKE_APK_CONTENT');
-
-    final artifact = await manager.storeArtifact(
-      projectId: testProjectId,
-      sourceApkPath: dummyApk.path,
-    );
+    late dynamic artifact;
+    late Directory dummyApkDir;
+    await tester.runAsync(() async {
+      dummyApkDir = await Directory.systemTemp.createTemp('dummy_apk_');
+      final dummyApk = File(p.join(dummyApkDir.path, 'app-debug.apk'));
+      await dummyApk.writeAsString('FAKE_APK_CONTENT');
+      artifact = await manager.storeArtifact(
+        projectId: testProjectId,
+        sourceApkPath: dummyApk.path,
+      );
+    });
 
     await tester.pumpWidget(
       MaterialApp(
@@ -98,7 +109,7 @@ void main() {
       ),
     );
 
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
 
     expect(find.text('No build artifacts yet'), findsNothing);
     expect(find.text(artifact.fileName), findsOneWidget);
@@ -106,30 +117,34 @@ void main() {
 
     // Tap Install
     await tester.tap(find.byKey(Key('install_btn_${artifact.fileName}')));
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
     expect(delivery.installCalls, hasLength(1));
 
     // Tap Export
     await tester.tap(find.byKey(Key('export_btn_${artifact.fileName}')));
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
     expect(delivery.exportCalls, hasLength(1));
 
     // Tap Share
     await tester.tap(find.byKey(Key('share_btn_${artifact.fileName}')));
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
     expect(delivery.shareCalls, hasLength(1));
 
     // Tap Delete -> shows dialog -> confirm
     await tester.tap(find.byKey(Key('delete_btn_${artifact.fileName}')));
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
 
     expect(find.text('Delete Build Artifact?'), findsOneWidget);
     await tester.tap(find.byKey(const Key('confirm_delete_button')));
-    await tester.pumpAndSettle();
+    await settleRealIo(tester);
 
     // After deletion, list should be empty
     expect(find.text('No build artifacts yet'), findsOneWidget);
 
-    await dummyApkDir.delete(recursive: true);
+    await tester.runAsync(() async {
+      if (await dummyApkDir.exists()) {
+        await dummyApkDir.delete(recursive: true);
+      }
+    });
   });
 }

@@ -212,10 +212,10 @@ class _BuildHistorySheetState extends State<BuildHistorySheet> {
         );
         if (deleted) {
           _showMessage('Artifact deleted.');
-          _loadArtifacts();
+          await _loadArtifacts();
         } else {
           _showMessage('Artifact was already removed.', isError: true);
-          _loadArtifacts();
+          await _loadArtifacts();
         }
       } catch (e) {
         _showMessage('Failed to delete: $e', isError: true);
@@ -365,7 +365,7 @@ class _BuildHistorySheetState extends State<BuildHistorySheet> {
                                   : theme.colorScheme.surfaceContainerHighest.withAlpha(50),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(NomadBrand.radiusMedium),
-                                side: BorderBorder(
+                                side: BorderSide(
                                   color: isNewest
                                       ? theme.colorScheme.primary.withAlpha(80)
                                       : theme.colorScheme.outlineVariant,
