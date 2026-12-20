@@ -1,4 +1,5 @@
-﻿import 'dart:async';
+﻿import 'cloud_build_provider.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -215,13 +216,14 @@ class DownloadedArtifactResult {
 
 /// Lightweight, testable HTTP client for the Nomad Cloud Build API (AL-6/AL-7).
 class CloudBuildApiClient {
-  final Uri baseUrl;
+  Uri baseUrl;
+  void setBaseUrl(Uri newUrl) { baseUrl = newUrl; }
   final HttpClient httpClient;
 
   CloudBuildApiClient({
     Uri? baseUrl,
     HttpClient? httpClient,
-  })  : baseUrl = baseUrl ?? Uri.parse('http://127.0.0.1:8000'),
+  })  : baseUrl = baseUrl ?? CloudBuildConfig.defaultEndpoint,
         httpClient = httpClient ?? HttpClient();
 
   /// Checks connectivity and status against GET /health.

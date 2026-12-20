@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
 import '../android_build/adb_service.dart';
@@ -6,6 +6,7 @@ import '../android_build/android_build_controller.dart';
 import '../android_build/providers/build_orchestrator.dart';
 import '../android_build/providers/local_host_build_provider.dart';
 import '../android_build/providers/companion_build_provider.dart';
+import '../android_build/providers/cloud_build_provider.dart';
 import '../android_build/android_build_service.dart';
 import '../android_build/artifact_manager.dart';
 import '../android_build/project_materializer.dart';
@@ -72,12 +73,21 @@ class _WorkspaceViewState extends State<WorkspaceView> {
             _internalBuildController?.updateProgress(status);
           },
         );
-        final orchestrator = BuildOrchestrator(
-          providers: [
-            LocalHostBuildProvider(buildService: buildService),
-            companionProvider,
-          ],
-        );
+          final cloudProvider = CloudBuildProvider(
+            workspaceRepository: widget.workspaceRepository,
+            contentRepository: widget.contentRepository!,
+            artifactManager: artifactManager,
+            onProgress: (status, _) {
+              _internalBuildController?.updateProgress(status);
+            },
+          );
+          final orchestrator = BuildOrchestrator(
+            providers: [
+              LocalHostBuildProvider(buildService: buildService),
+              companionProvider,
+              cloudProvider,
+            ],
+          );
         _internalBuildController = AndroidBuildController(
           provider: orchestrator,
           artifactManager: artifactManager,

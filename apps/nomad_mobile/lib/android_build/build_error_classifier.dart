@@ -1,4 +1,5 @@
-enum BuildErrorKind {
+﻿enum BuildErrorKind {
+  providerUnavailable,
   missingJdk,
   missingSdk,
   gradleWrapperMissing,
@@ -31,6 +32,18 @@ class BuildErrorClassifier {
     required bool isTimeout,
     required bool isCancelled,
   }) {
+    if (errorMessage?.contains('No on-device or cloud build provider') == true ||
+        log.contains('No on-device or cloud build provider') ||
+        errorMessage?.contains('companion agent required') == true ||
+        log.contains('Target provider') ||
+        log.contains('Cannot reach Cloud Build API')) {
+      return const ClassifiedError(
+        kind: BuildErrorKind.providerUnavailable,
+        title: 'Build Provider Unavailable',
+        userMessage: 'Nomad could not connect to a Cloud Build server or local companion daemon.',
+        suggestion: 'Ensure your Cloud Build API is running and the correct PC IP is configured in Diagnostics.',
+      );
+    }
     if (isCancelled) {
       return const ClassifiedError(
         kind: BuildErrorKind.cancelled,
