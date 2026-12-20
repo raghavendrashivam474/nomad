@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
 import '../android_build/adb_service.dart';
@@ -12,6 +12,7 @@ import '../android_build/artifact_manager.dart';
 import '../android_build/project_materializer.dart';
 import '../branding/nomad_brand.dart';
 import 'android/build_diagnostics_sheet.dart';
+import 'android/build_history_sheet.dart';
 
 class WorkspaceView extends StatefulWidget {
   final Project project;
@@ -172,6 +173,15 @@ class _WorkspaceViewState extends State<WorkspaceView> {
       context,
       buildController: _buildController,
       adbService: widget.adbService,
+    );
+  }
+
+  void _openBuildHistory() {
+    BuildHistorySheet.show(
+      context,
+      projectId: widget.project.id,
+      projectName: widget.project.name,
+      artifactManager: _buildController.artifactManager,
     );
   }
 
@@ -509,6 +519,12 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                         icon: const Icon(Icons.build_circle_outlined),
                         onPressed: _triggerAndroidBuild,
                       ),
+                    IconButton(
+                      key: const Key('build_history_button'),
+                      tooltip: 'Build History & Artifacts',
+                      icon: const Icon(Icons.history),
+                      onPressed: _openBuildHistory,
+                    ),
                     if (controller.lastResult != null)
                       IconButton(
                         key: const Key('build_diagnostics_button'),

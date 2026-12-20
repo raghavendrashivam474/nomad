@@ -45,4 +45,45 @@ void main() {
 
     await dummyApkDir.delete(recursive: true);
   });
+
+  test('deleteArtifact removes a specific artifact file', () async {
+    final dummyApkDir = await Directory.systemTemp.createTemp('dummy_apk_');
+    final dummyApk = File(p.join(dummyApkDir.path, 'app-debug.apk'));
+    await dummyApk.writeAsString('FAKE_APK_CONTENT');
+
+    final artifact = await manager.storeArtifact(
+      projectId: testProjectId,
+      sourceApkPath: dummyApk.path,
+    );
+
+    expect(File(artifact.filePath).existsSync(), isTrue);
+
+    final deleted = await manager.deleteArtifact(
+      projectId: testProjectId,
+      filePath: artifact.filePath,
+    );
+
+    expect(deleted, isTrue);
+    expect(File(artifact.filePath).existsSync(), isFalse);
+
+    await dummyApkDir.delete(recursive: true);
+  });
+
+  test('deleteArtifact returns false for non-existent file', () async {
+    final deleted = await manager.deleteArtifact(
+      projectId: testProjectId,
+      filePath: p.join(tempDir.path, testProjectId.value, 'nonexistent.apk'),
+    );
+    expect(deleted, isFalse);
+  });
+
+  test('deleteArtifact rejects path outside project directory', () async {
+    expect(
+      () => manager.deleteArtifact(
+        projectId: testProjectId,
+        filePath: '/etc/passwd',
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
 }

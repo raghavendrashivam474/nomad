@@ -48,7 +48,7 @@ void main() {
       apiUri = Uri.parse('http://${apiServer.address.host}:${apiServer.port}');
       tempDir = await Directory.systemTemp.createTemp('al8_e2e_');
       artifactManager = ArtifactManager(baseDirectory: Directory(p.join(tempDir.path, 'artifacts')));
-      testProjectId = EntityId('project_al8_real');
+      testProjectId = const EntityId('project_al8_real');
     });
 
     tearDown(() async {
@@ -161,7 +161,7 @@ void main() {
       // 2. Build mock workspace nodes
       final workspaceNodes = [
         FileNode(
-          id: EntityId('manifest_id'),
+          id: const EntityId('manifest_id'),
           projectId: testProjectId,
           name: 'AndroidManifest.xml',
           type: FileNodeType.file,
@@ -169,7 +169,7 @@ void main() {
           updatedAt: DateTime.now(),
         ),
         FileNode(
-          id: EntityId('main_activity_id'),
+          id: const EntityId('main_activity_id'),
           projectId: testProjectId,
           name: 'MainActivity.kt',
           type: FileNodeType.file,

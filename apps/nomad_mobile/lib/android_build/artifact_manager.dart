@@ -128,4 +128,29 @@ class ArtifactManager {
       await projectDir.delete(recursive: true);
     }
   }
+
+  /// Deletes a single artifact file, validating that it belongs to the
+  /// project's artifact directory. Returns true if the file was deleted.
+  /// Throws [ArgumentError] if the path is outside the project's directory.
+  Future<bool> deleteArtifact({
+    required EntityId projectId,
+    required String filePath,
+  }) async {
+    final projectDir = getProjectDir(projectId);
+    final projectDirPath = projectDir.path;
+    final file = File(filePath);
+
+    // Validate path ownership: the file must be inside the project's artifact dir
+    if (!p.isWithin(projectDirPath, filePath) &&
+        p.normalize(filePath) != p.normalize(projectDirPath)) {
+      throw ArgumentError(
+        'Cannot delete artifact outside project directory. '
+        'Expected within: $projectDirPath, Got: $filePath',
+      );
+    }
+
+    if (!await file.exists()) return false;
+    await file.delete();
+    return true;
+  }
 }

@@ -1,4 +1,5 @@
 ﻿import 'package:flutter/material.dart';
+import 'build_history_sheet.dart';
 import '../../android_build/adb_service.dart';
 import '../../android_build/android_build_controller.dart';
 import '../../android_build/build_result.dart';
@@ -198,6 +199,19 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
                     ],
                   ),
                 ),
+                if (widget.buildController.activeProjectId != null)
+                  IconButton(
+                    key: const Key('open_build_history_button'),
+                    icon: const Icon(Icons.history),
+                    tooltip: 'Build History & Artifacts',
+                    onPressed: () {
+                      BuildHistorySheet.show(
+                        context,
+                        projectId: widget.buildController.activeProjectId!,
+                        artifactManager: widget.buildController.artifactManager,
+                      );
+                    },
+                  ),
                 IconButton(
                   key: const Key('close_diagnostics_button'),
                   icon: const Icon(Icons.close),
