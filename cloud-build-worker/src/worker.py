@@ -1,4 +1,4 @@
-"""
+﻿"""
 Nomad Cloud Build Worker CLI — AL-5
 Main execution entry point.
 """
@@ -47,19 +47,27 @@ def execute_build(
         
         # 2. Execute Gradle
         result["status"] = "BUILDING"
-        gradle_cmd = ["./gradlew" if os.name != "nt" else "gradlew.bat", "--no-daemon", "assembleDebug"]
-        
+        gradle_bin = os.path.join(workspace_dir, "gradlew.bat" if os.name == "nt" else "gradlew")
+        if os.name != "nt":
+            os.chmod(gradle_bin, 0o755)
+            gradle_cmd = [gradle_bin, "--no-daemon", "assembleDebug"]
+            shell_mode = False
+        else:
+            gradle_cmd = ["cmd.exe", "/c", gradle_bin, "--no-daemon", "assembleDebug"]
+            shell_mode = False
+
         proc = subprocess.run(
             gradle_cmd,
             cwd=workspace_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            shell=shell_mode,
             timeout=timeout_sec
         )
         
         log_output = proc.stdout or ""
-        result["log_tail"] = "\n".join(log_output.splitlines()[-50:])
+        result["log_tail"] = log_output.splitlines()[-50:]
         
         if proc.returncode != 0:
             result["status"] = "FAILED"

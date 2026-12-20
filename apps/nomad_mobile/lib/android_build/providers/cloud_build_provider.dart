@@ -9,10 +9,15 @@ import 'build_provider.dart';
 import 'cloud_build_api_client.dart';
 
 /// Callback invoked when remote build status, phase, or logs update.
+/// Holds runtime configuration for Cloud Build connections across projects.
+class CloudBuildConfig {
+  static Uri defaultEndpoint = Uri.parse('http://172.16.37.102:8000');
+}
 typedef CloudBuildProgressCallback = void Function(String statusMessage, String? logSnippet);
 
 /// Executes Android builds remotely via the Nomad Cloud Build API (AL-6/AL-7).
 class CloudBuildProvider implements BuildProvider {
+  void setEndpoint(Uri newEndpoint) { apiClient.setBaseUrl(newEndpoint); }
   final CloudBuildApiClient apiClient;
   final WorkspaceRepository? workspaceRepository;
   final FileContentRepository? contentRepository;
@@ -31,7 +36,7 @@ class CloudBuildProvider implements BuildProvider {
     this.artifactManager,
     this.onProgress,
     this.pollInterval = const Duration(seconds: 2),
-  }) : apiClient = apiClient ?? CloudBuildApiClient(baseUrl: endpoint);
+  }) : apiClient = apiClient ?? CloudBuildApiClient(baseUrl: endpoint ?? CloudBuildConfig.defaultEndpoint);
 
   /// Currently active remote build ID, if any.
   String? get activeBuildId => _activeBuildId;
