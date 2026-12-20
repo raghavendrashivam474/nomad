@@ -1,15 +1,15 @@
 ﻿import 'package:nomad_core/nomad_core.dart';
 import '../build_result.dart';
 
-/// The execution environment hosting the compilation pipeline.
+/// Distinct backend execution models for Android builds.
 enum BuildProviderType {
-  /// Local process execution on workstation (Windows/macOS/Linux).
+  /// Executed on the local desktop workstation via native Gradle / AndroidBuildService.
   hostLocal,
-  /// Loopback or IPC companion runtime on the Android device (e.g. Termux / embedded daemon).
+
+  /// Executed on the mobile device via background Termux / Companion loopback agent.
   onDeviceCompanion,
-  /// LAN-connected workstation agent.
-  workstationAgent,
-  /// Remote cloud build runner.
+
+  /// Executed remotely on an external cloud worker / CI runner.
   remoteRunner,
 }
 
@@ -27,25 +27,27 @@ class BuildCapabilities {
     required this.providerType,
     required this.providerName,
     required this.isAvailable,
-    this.supportsCompose = true,
+    this.supportsCompose = false,
     this.supportsOffline = false,
-    this.supportedJdkVersions = const ['17', '21'],
+    this.supportedJdkVersions = const [],
     this.unavailableReason,
   });
 }
 
-/// Request to execute an Android build for a specific project.
+/// Encapsulates all inputs required for an Android build execution.
 class BuildRequest {
   final EntityId projectId;
   final String buildType; // 'debug' | 'release'
   final Duration timeout;
   final Map<String, String> environmentOverrides;
+  final BuildProviderType? targetProviderType;
 
   const BuildRequest({
     required this.projectId,
     this.buildType = 'debug',
     this.timeout = const Duration(minutes: 5),
     this.environmentOverrides = const {},
+    this.targetProviderType,
   });
 }
 
@@ -57,7 +59,7 @@ enum BuildEventType {
   error,
 }
 
-/// Live event emitted during build execution.
+/// Real-time event emitted during long-running builds.
 class BuildEvent {
   final EntityId projectId;
   final BuildEventType type;
