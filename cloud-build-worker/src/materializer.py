@@ -1,5 +1,5 @@
 ﻿"""
-Project Materializer — AL-5
+Project Materializer — AL-5 / AL-10.2
 Materializes an Android project into an isolated workspace from template & inputs.
 Safeguards against path traversal and unsafe inputs.
 """
@@ -13,6 +13,7 @@ class MaterializationError(Exception):
 
 
 def safe_relpath(path_str: str) -> str:
+    """Validates and normalizes relative paths, preventing traversal or absolute access."""
     if path_str.startswith(("/", "\\")) or ":" in path_str:
         raise MaterializationError(f"Unsafe file path rejected (absolute path): {path_str}")
     normalized = os.path.normpath(path_str)
@@ -52,7 +53,7 @@ def materialize_project(
         with open(dst_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
 
-    # 1. Materialize Gradle files and Manifest from templates
+    # 1. Materialize Gradle files and Manifest from templates as baseline
     copy_template_file("settings.gradle.kts", "settings.gradle.kts")
     copy_template_file("build.gradle.kts", "build.gradle.kts")
     copy_template_file("app/build.gradle.kts", "app/build.gradle.kts")
@@ -82,10 +83,19 @@ def materialize_project(
     
     for rel_path, content in user_files.items():
         clean_path = safe_relpath(rel_path)
-        target_path = os.path.join(workspace_dir, "app", "src", "main", clean_path)
+        
+        # AL-10.2 Fix: If user path is already project-root relative (starts with app/ or is root file),
+        # place it directly under workspace_dir. Otherwise, place under app/src/main/.
+        norm_posix = clean_path.replace("\\", "/")
+        if norm_posix.startswith("app/") or norm_posix in ["build.gradle.kts", "settings.gradle.kts", "gradle.properties"]:
+            target_path = os.path.join(workspace_dir, clean_path)
+        else:
+            target_path = os.path.join(workspace_dir, "app", "src", "main", clean_path)
+            
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         with open(target_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
+            
         if clean_path.endswith(".kt") or clean_path.endswith(".java"):
             has_kotlin_source = True
 
