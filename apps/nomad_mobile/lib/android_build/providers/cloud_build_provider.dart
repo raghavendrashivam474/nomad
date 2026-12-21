@@ -156,8 +156,11 @@ class CloudBuildProvider implements BuildProvider {
     return 'com.nomad.lab';
   }
 
-  /// Resolves the human-readable project / application display name from workspace files or project ID.
+  /// Resolves the project name slug for API submission, sanitizing spaces and special chars.
+  /// The human-readable display name is preserved in AndroidManifest.xml / strings.xml.
   String _resolveProjectName(EntityId projectId, Map<String, String> files) {
+    String? rawName;
+
     // 1. Try AndroidManifest.xml android:label
     for (final entry in files.entries) {
       if (entry.key.endsWith('AndroidManifest.xml')) {
@@ -165,26 +168,33 @@ class CloudBuildProvider implements BuildProvider {
         if (match != null && match.group(1) != null) {
           final label = match.group(1)!.trim();
           if (label.isNotEmpty && !label.startsWith('@')) {
-            return label;
+            rawName = label;
+            break;
           }
         }
       }
     }
 
     // 2. Try settings.gradle.kts rootProject.name
-    for (final entry in files.entries) {
-      if (entry.key.endsWith('settings.gradle.kts') || entry.key == 'settings.gradle.kts') {
-        final match = RegExp(r'rootProject\.name\s*=\s*"([^"]+)"').firstMatch(entry.value);
-        if (match != null && match.group(1) != null) {
-          final name = match.group(1)!.trim();
-          if (name.isNotEmpty) {
-            return name;
+    if (rawName == null) {
+      for (final entry in files.entries) {
+        if (entry.key.endsWith('settings.gradle.kts') || entry.key == 'settings.gradle.kts') {
+          final match = RegExp(r'rootProject\.name\s*=\s*"([^"]+)"').firstMatch(entry.value);
+          if (match != null && match.group(1) != null) {
+            final name = match.group(1)!.trim();
+            if (name.isNotEmpty) {
+              rawName = name;
+              break;
+            }
           }
         }
       }
     }
 
-    final sanitized = projectId.value.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    rawName ??= projectId.value;
+    final sanitized = rawName
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
     return sanitized.isNotEmpty ? sanitized : 'NomadApp';
   }
 
