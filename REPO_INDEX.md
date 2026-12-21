@@ -115,3 +115,15 @@ When working on a sprint:
 - Native: `MainActivity.kt` (SAF export, FileProvider install, share), `res/xml/nomad_file_paths.xml`
 - Dart: `lib/android_build/artifact_delivery_service.dart`, `lib/android_build/artifact_manager.dart` (`deleteArtifact`)
 - UI: `lib/ui/android/build_history_sheet.dart`; entry points in `build_diagnostics_sheet.dart` and `workspace_view.dart`
+### Sprint AL-10.1 — Artifact Storage Alignment & Android Delivery Verification
+* **Type:** Post-Release Corrective Engineering Sprint
+* **Branch:** `fix/AL10-artifact-storage-alignment` | **Release Tag:** `v-AL-10.1`
+* **Directory:** `docs/phases/phase-AL/AL10.1/`
+* **Key Documents:**
+  - `AL10.1_BASELINE_AUDIT.md` — Verified baseline and construction-point audit
+  - `AL10.1_IMPLEMENTATION_REPORT.md` — Root cause and engineering corrections
+  - `AL10.1_NATIVE_TEST_REPORT.md` — Native JUnit validation test results
+  - `AL10.1_DEVICE_VALIDATION.md` — Physical-device verification protocol
+  - `AL10.1_DEFECT_REGISTER.md` — DEF-AL10-01/02/03 resolutions
+  - `SPRINT_COMPLETION_REPORT.md` — Final acceptance summary
+

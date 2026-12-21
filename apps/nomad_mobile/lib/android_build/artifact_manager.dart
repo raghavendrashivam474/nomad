@@ -1,6 +1,7 @@
 ﻿import 'dart:io';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 /// Represents an existing APK artifact stored on the host filesystem.
 class ApkArtifact {
@@ -29,14 +30,50 @@ class ApkArtifact {
 
 /// Manages build artifact persistence, indexing, and cleanup outside the SQLite workspace.
 class ArtifactManager {
+  static Directory? _productionBaseDirectory;
+
   final Directory baseDirectory;
   final int maxRetainedPerProject;
 
+  /// Default constructor with optional [baseDirectory] injection.
+  /// If [baseDirectory] is omitted, uses the configured production directory
+  /// or falls back to system temporary directory with 'nomad_builds'.
   ArtifactManager({
     Directory? baseDirectory,
     this.maxRetainedPerProject = 3,
   }) : baseDirectory = baseDirectory ??
+            _productionBaseDirectory ??
             Directory(p.join(Directory.systemTemp.path, 'nomad_builds'));
+
+  /// Asynchronous factory resolving Android's true cache directory via [getTemporaryDirectory].
+  /// Sets the global production base directory so any subsequent default instances
+  /// also resolve to cacheDir/nomad_builds.
+  static Future<ArtifactManager> create({
+    int maxRetainedPerProject = 3,
+  }) async {
+    final baseDir = await resolveProductionDirectory();
+    return ArtifactManager(
+      baseDirectory: baseDir,
+      maxRetainedPerProject: maxRetainedPerProject,
+    );
+  }
+
+  /// Resolves the canonical production artifact root directory (`cacheDir/nomad_builds`)
+  /// using path_provider's [getTemporaryDirectory].
+  static Future<Directory> resolveProductionDirectory() async {
+    final tempDir = await getTemporaryDirectory();
+    final dir = Directory(p.join(tempDir.path, 'nomad_builds'));
+    _productionBaseDirectory = dir;
+    return dir;
+  }
+
+  /// Explicitly sets the production base directory override (used in testing or app init).
+  static void setProductionBaseDirectory(Directory? directory) {
+    _productionBaseDirectory = directory;
+  }
+
+  /// Gets the currently configured production base directory, if resolved.
+  static Directory? get productionBaseDirectory => _productionBaseDirectory;
 
   /// Returns the target directory for a project's artifacts.
   Directory getProjectDir(EntityId projectId) {
