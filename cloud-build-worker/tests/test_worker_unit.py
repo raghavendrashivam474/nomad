@@ -1,14 +1,21 @@
-"""
-Unit Tests for Nomad Cloud Build Worker — AL-5
+﻿"""
+Unit Tests for Nomad Cloud Build Worker — AL-5 / AL-10.2
 """
 import os
+import sys
 import shutil
 import tempfile
 import unittest
 
+# Ensure cloud-build-worker root is in sys.path
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from src.error_classifier import classify_build_error, BuildErrorCategory
 from src.verifier import verify_and_hash_apk, ArtifactVerificationError
-from src.materializer import safe_relpath, MaterializationError
+from src.materializer import safe_relpath, MaterializationError, materialize_project
+
 
 class TestErrorClassifier(unittest.TestCase):
     def test_kotlin_error(self):
@@ -30,7 +37,16 @@ class TestErrorClassifier(unittest.TestCase):
     def test_unknown_error(self):
         self.assertEqual(classify_build_error("Random unclassified error"), BuildErrorCategory.UNKNOWN)
 
+
 class TestMaterializer(unittest.TestCase):
+    def setUp(self):
+        self.test_ws = tempfile.mkdtemp()
+        self.template_dir = os.path.join(BASE_DIR, "templates", "android")
+        self.wrapper_dir = os.path.join(BASE_DIR, "templates", "gradle_wrapper")
+
+    def tearDown(self):
+        shutil.rmtree(self.test_ws, ignore_errors=True)
+
     def test_path_traversal_rejection(self):
         with self.assertRaises(MaterializationError):
             safe_relpath("../../etc/passwd")
@@ -41,6 +57,26 @@ class TestMaterializer(unittest.TestCase):
 
     def test_safe_relpath(self):
         self.assertEqual(safe_relpath("java/com/App.kt"), os.path.normpath("java/com/App.kt"))
+
+    def test_root_relative_materialization_path(self):
+        """AL-10.2: Verifies files keyed with app/src/main/... are not nested into app/src/main/app/src/main/..."""
+        payload = {
+            "project_name": "TestApp",
+            "package_name": "com.nomad.test",
+            "files": {
+                "app/src/main/java/com/nomad/test/MainActivity.kt": "// Kotlin code",
+                "app/build.gradle.kts": "// custom app build",
+                "settings.gradle.kts": "// custom settings",
+            }
+        }
+        materialize_project(self.test_ws, self.template_dir, self.wrapper_dir, payload)
+        
+        expected_kt = os.path.join(self.test_ws, "app", "src", "main", "java", "com", "nomad", "test", "MainActivity.kt")
+        nested_bug_kt = os.path.join(self.test_ws, "app", "src", "main", "app", "src", "main", "java", "com", "nomad", "test", "MainActivity.kt")
+        
+        self.assertTrue(os.path.isfile(expected_kt), f"Expected MainActivity at {expected_kt}")
+        self.assertFalse(os.path.exists(nested_bug_kt), f"Bug: Nested duplicate path found at {nested_bug_kt}")
+
 
 class TestVerifier(unittest.TestCase):
     def setUp(self):
@@ -69,6 +105,7 @@ class TestVerifier(unittest.TestCase):
         self.assertEqual(res["filename"], "app-debug.apk")
         self.assertGreater(res["size_bytes"], 0)
         self.assertEqual(len(res["sha256"]), 64)
+
 
 if __name__ == "__main__":
     unittest.main()

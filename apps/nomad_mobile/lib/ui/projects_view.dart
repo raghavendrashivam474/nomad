@@ -3,7 +3,7 @@ import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
 import '../branding/nomad_brand.dart';
 import '../data/templates/web_template.dart';
-import '../data/templates/android_template.dart';
+import '../data/templates/android_template_config.dart';
 
 class ProjectsView extends StatefulWidget {
   final ProjectRepository repository;
@@ -88,8 +88,7 @@ class _ProjectsViewState extends State<ProjectsView> {
       }
 
       if (type == ProjectType.android && workspace != null && contents != null) {
-        await _createAndroidProjectFiles(
-            projectId, workspace, contents, now);
+        await _createAndroidProjectFiles(projectId, name, workspace, contents, now);
       }
     } catch (e) {
       // Partial failure: roll back everything we may have written.
@@ -124,33 +123,39 @@ class _ProjectsViewState extends State<ProjectsView> {
   /// the correct parent, and finally writes content for each file.
   Future<void> _createAndroidProjectFiles(
     EntityId projectId,
+    String projectName,
     WorkspaceRepository workspace,
     FileContentRepository contents,
     DateTime now,
   ) async {
-    // Collect all unique directory paths from the template.
+    // Generate customizable Android starter with interactive Compose counter
+    final templateConfig = AndroidTemplateConfig(
+      appName: projectName,
+      greetingText: projectName,
+      includeCounterComponent: true,
+    );
+    final files = templateConfig.generateFiles();
+
+    // Collect all unique directory paths from the generated template.
     final dirPaths = <String>{};
-    for (final filePath in AndroidTemplate.files.keys) {
+    for (final filePath in files.keys) {
       final parts = filePath.split("/");
       for (var i = 1; i < parts.length; i++) {
         dirPaths.add(parts.sublist(0, i).join("/"));
       }
     }
-
     // Sort by depth so parents are created before children.
     final sortedDirs = dirPaths.toList()
       ..sort((a, b) => a.split("/").length.compareTo(b.split("/").length));
 
     // Map from logical directory path to its FileNode id.
     final dirNodeIds = <String, EntityId>{};
-
     for (final dirPath in sortedDirs) {
       final parts = dirPath.split("/");
       final dirName = parts.last;
       final parentPath =
           parts.length > 1 ? parts.sublist(0, parts.length - 1).join("/") : null;
       final parentId = parentPath != null ? dirNodeIds[parentPath] : null;
-
       final node = FileNode(
         id: EntityId(const Uuid().v4()),
         projectId: projectId,
@@ -165,7 +170,7 @@ class _ProjectsViewState extends State<ProjectsView> {
     }
 
     // Create file nodes and write content.
-    for (final entry in AndroidTemplate.files.entries) {
+    for (final entry in files.entries) {
       final parts = entry.key.split("/");
       final fileName = parts.last;
       final parentPath =
@@ -370,3 +375,5 @@ class _ProjectsViewState extends State<ProjectsView> {
     );
   }
 }
+
+

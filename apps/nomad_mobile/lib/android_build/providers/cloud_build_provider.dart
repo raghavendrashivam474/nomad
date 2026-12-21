@@ -108,8 +108,29 @@ class CloudBuildProvider implements BuildProvider {
     return fileMap;
   }
 
-  /// Derives an Android package name from the workspace AndroidManifest.xml or defaults.
+  /// Derives an Android package name from build.gradle.kts namespace, AndroidManifest.xml, or Kotlin sources.
   String _resolvePackageName(Map<String, String> files) {
+    // 1. Try app/build.gradle.kts namespace or applicationId (AGP 8+)
+    for (final entry in files.entries) {
+      if (entry.key.endsWith('app/build.gradle.kts') || entry.key == 'app/build.gradle.kts') {
+        final nsMatch = RegExp(r'namespace\s*=\s*"([^"]+)"').firstMatch(entry.value);
+        if (nsMatch != null && nsMatch.group(1) != null) {
+          final pkg = nsMatch.group(1)!.trim();
+          if (RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$').hasMatch(pkg)) {
+            return pkg;
+          }
+        }
+        final appMatch = RegExp(r'applicationId\s*=\s*"([^"]+)"').firstMatch(entry.value);
+        if (appMatch != null && appMatch.group(1) != null) {
+          final pkg = appMatch.group(1)!.trim();
+          if (RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$').hasMatch(pkg)) {
+            return pkg;
+          }
+        }
+      }
+    }
+
+    // 2. Try AndroidManifest.xml package attribute (legacy)
     for (final entry in files.entries) {
       if (entry.key.endsWith('AndroidManifest.xml')) {
         final match = RegExp(r'package\s*=\s*"([^"]+)"').firstMatch(entry.value);
@@ -121,12 +142,59 @@ class CloudBuildProvider implements BuildProvider {
         }
       }
     }
-    return 'com.nomad.app';
+
+    // 3. Try Kotlin source package declaration
+    for (final entry in files.entries) {
+      if (entry.key.endsWith('.kt')) {
+        final match = RegExp(r'package\s+([a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+)').firstMatch(entry.value);
+        if (match != null && match.group(1) != null) {
+          return match.group(1)!.trim();
+        }
+      }
+    }
+
+    return 'com.nomad.lab';
   }
 
-  /// Sanitizes the project identifier for the Cloud Build API.
-  String _resolveProjectName(EntityId projectId) {
-    final sanitized = projectId.value.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  /// Resolves the project name slug for API submission, sanitizing spaces and special chars.
+  /// The human-readable display name is preserved in AndroidManifest.xml / strings.xml.
+  String _resolveProjectName(EntityId projectId, Map<String, String> files) {
+    String? rawName;
+
+    // 1. Try AndroidManifest.xml android:label
+    for (final entry in files.entries) {
+      if (entry.key.endsWith('AndroidManifest.xml')) {
+        final match = RegExp(r'android:label\s*=\s*"([^"]+)"').firstMatch(entry.value);
+        if (match != null && match.group(1) != null) {
+          final label = match.group(1)!.trim();
+          if (label.isNotEmpty && !label.startsWith('@')) {
+            rawName = label;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Try settings.gradle.kts rootProject.name
+    if (rawName == null) {
+      for (final entry in files.entries) {
+        if (entry.key.endsWith('settings.gradle.kts') || entry.key == 'settings.gradle.kts') {
+          final match = RegExp(r'rootProject\.name\s*=\s*"([^"]+)"').firstMatch(entry.value);
+          if (match != null && match.group(1) != null) {
+            final name = match.group(1)!.trim();
+            if (name.isNotEmpty) {
+              rawName = name;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    rawName ??= projectId.value;
+    final sanitized = rawName
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
     return sanitized.isNotEmpty ? sanitized : 'NomadApp';
   }
 
@@ -152,7 +220,7 @@ class CloudBuildProvider implements BuildProvider {
       }
 
       // 2. Prepare submission request
-      final projectName = _resolveProjectName(request.projectId);
+      final projectName = _resolveProjectName(request.projectId, files);
       final packageName = _resolvePackageName(files);
       final timeoutSecs = request.timeout.inSeconds.clamp(10, 900);
 
