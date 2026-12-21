@@ -7,9 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.webkit.MimeTypeMap
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
+import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,34 +19,30 @@ import java.io.IOException
 
 class MainActivity : FlutterActivity() {
     companion object {
+        private const val TAG = "ArtifactDeliveryBridge"
         private const val CHANNEL = "com.nomadlab.nomad_mobile/artifact_delivery"
-        private const val PROVIDER_AUTHORITY = "com.nomadlab.nomad_mobile.fileprovider"
-        private const val ARTIFACT_DIR = "nomad_builds"
+        internal const val PROVIDER_AUTHORITY = "com.nomadlab.nomad_mobile.fileprovider"
+        internal const val ARTIFACT_DIR = ArtifactPathValidator.ARTIFACT_DIR
         private const val BUFFER_SIZE = 8192
+
+        private const val REQUEST_CODE_EXPORT = 1001
+        private const val REQUEST_CODE_INSTALL = 1002
+
+        /**
+         * Backward-compatible delegation to [ArtifactPathValidator.validateArtifactPath].
+         */
+        internal fun validateArtifactPath(artifactRootDir: File, filePath: String): File? {
+            return ArtifactPathValidator.validateArtifactPath(artifactRootDir, filePath)
+        }
     }
 
     private var methodChannel: MethodChannel? = null
-    private var exportLauncher: ActivityResultLauncher<Intent>? = null
-    private var installLauncher: ActivityResultLauncher<Intent>? = null
     private var pendingExportSource: File? = null
     private var pendingExportResult: MethodChannel.Result? = null
     private var pendingInstallResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-
-        // Register activity result launchers before any lifecycle use
-        exportLauncher = registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            handleExportResult(result.resultCode, result.data)
-        }
-
-        installLauncher = registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            handleInstallResult(result.resultCode)
-        }
 
         methodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -72,42 +66,29 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
-    // ─── Path Security Validation (§2.3) ─────────────────────
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_CODE_EXPORT -> handleExportResult(resultCode, data)
+            REQUEST_CODE_INSTALL -> handleInstallResult(resultCode)
+        }
+    }
+
+    // ─── Path Security Validation (§2.3, AL10.1.2) ───────────
 
     /**
-     * Validates that [filePath] is inside the permitted artifact directory,
-     * is a regular existing file, and returns the canonical File object.
-     * Returns null if validation fails.
+     * Instance wrapper delegating to companion validator with the app cacheDir.
      */
-    private fun validateArtifactPath(filePath: String): File? {
-        val file = File(filePath)
-        if (!file.exists() || !file.isFile) return null
-
-        val canonicalPath = try {
-            file.canonicalPath
-        } catch (e: IOException) {
-            return null
-        }
-
-        // Build the expected artifact directory prefix
+    internal fun validateArtifactPath(filePath: String): File? {
         val artifactDir = File(cacheDir, ARTIFACT_DIR)
-        val artifactDirPath = try {
-            artifactDir.canonicalPath
-        } catch (e: IOException) {
-            return null
+        if (!artifactDir.exists()) {
+            artifactDir.mkdirs()
         }
-
-        if (!canonicalPath.startsWith(artifactDirPath)) {
-            android.util.Log.w("ArtifactBridge", "Rejected path outside artifact dir: ")
-            return null
+        val validated = ArtifactPathValidator.validateArtifactPath(artifactDir, filePath)
+        if (validated == null) {
+            Log.w(TAG, "Rejected invalid or out-of-bounds artifact path: $filePath")
         }
-
-        if (file.length() == 0L) {
-            android.util.Log.w("ArtifactBridge", "Rejected empty artifact: ")
-            return null
-        }
-
-        return file
+        return validated
     }
 
     // ─── Export (SAF ACTION_CREATE_DOCUMENT) ─────────────────
@@ -141,11 +122,11 @@ class MainActivity : FlutterActivity() {
         }
 
         try {
-            exportLauncher?.launch(intent)
+            startActivityForResult(intent, REQUEST_CODE_EXPORT)
         } catch (e: Exception) {
             pendingExportSource = null
             pendingExportResult = null
-            result.error("EXPORT_LAUNCH_FAILED", "Failed to launch document picker: ", null)
+            result.error("EXPORT_LAUNCH_FAILED", "Failed to launch document picker: ${e.message}", null)
         }
     }
 
@@ -179,7 +160,7 @@ class MainActivity : FlutterActivity() {
                     }
                     output.flush()
                 }
-            } ?: throw IOException("Failed to open output stream for URI: ")
+            } ?: throw IOException("Failed to open output stream for URI: $destUri")
 
             result?.success(mapOf(
                 "success" to true,
@@ -193,13 +174,13 @@ class MainActivity : FlutterActivity() {
             result?.success(mapOf(
                 "success" to false,
                 "cancelled" to false,
-                "message" to "Export failed: "
+                "message" to "Export failed: ${e.message}"
             ))
         } catch (e: Exception) {
             result?.success(mapOf(
                 "success" to false,
                 "cancelled" to false,
-                "message" to "Unexpected error during export: "
+                "message" to "Unexpected error during export: ${e.message}"
             ))
         }
     }
@@ -234,7 +215,7 @@ class MainActivity : FlutterActivity() {
         val contentUri: Uri = try {
             FileProvider.getUriForFile(this, PROVIDER_AUTHORITY, file)
         } catch (e: IllegalArgumentException) {
-            result.error("URI_FAILED", "Cannot create content URI for file: ", null)
+            result.error("URI_FAILED", "Cannot create content URI for file: ${e.message}", null)
             return
         }
 
@@ -247,10 +228,10 @@ class MainActivity : FlutterActivity() {
         pendingInstallResult = result
 
         try {
-            installLauncher?.launch(intent)
+            startActivityForResult(intent, REQUEST_CODE_INSTALL)
         } catch (e: Exception) {
             pendingInstallResult = null
-            result.error("INSTALL_LAUNCH_FAILED", "Failed to launch installer: ", null)
+            result.error("INSTALL_LAUNCH_FAILED", "Failed to launch installer: ${e.message}", null)
         }
     }
 
@@ -291,7 +272,7 @@ class MainActivity : FlutterActivity() {
         val contentUri: Uri = try {
             FileProvider.getUriForFile(this, PROVIDER_AUTHORITY, file)
         } catch (e: IllegalArgumentException) {
-            result.error("URI_FAILED", "Cannot create content URI: ", null)
+            result.error("URI_FAILED", "Cannot create content URI: ${e.message}", null)
             return
         }
 
@@ -314,7 +295,7 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.success(mapOf(
                 "launched" to false,
-                "message" to "No application available to handle sharing: "
+                "message" to "No application available to handle sharing: ${e.message}"
             ))
         }
     }
@@ -332,13 +313,13 @@ class MainActivity : FlutterActivity() {
     private fun handleOpenInstallSettings(result: MethodChannel.Result) {
         try {
             val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:")
+                data = Uri.parse("package:$packageName")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
             result.success(true)
         } catch (e: Exception) {
-            result.error("SETTINGS_FAILED", "Could not open settings: ", null)
+            result.error("SETTINGS_FAILED", "Could not open settings: ${e.message}", null)
         }
     }
 }
