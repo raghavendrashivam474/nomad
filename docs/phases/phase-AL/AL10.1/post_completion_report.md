@@ -1,4 +1,4 @@
-# Post-Sprint Engineering Handover: AL-10.1 — Artifact Storage Alignment & Android Delivery Verification
+﻿# Post-Sprint Engineering Handover: AL-10.1 — Artifact Storage Alignment & Android Delivery Verification
 
 **To:** Senior Engineering Team / Lead Architect  
 **From:** Junior Mobile Engineer (Nomad Team)  
