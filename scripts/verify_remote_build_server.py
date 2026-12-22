@@ -15,65 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-
 MINIMAL_ANDROID_PROJECT_FILES = {
-    "settings.gradle.kts": """
-rootProject.name = "NomadSmokeTestApp"
-include(":app")
-""",
-    "build.gradle.kts": """
-plugins {
-    id("com.android.application") version "8.2.2" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.22" apply false
-}
-""",
-    "gradle.properties": """
-org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
-android.useAndroidX=true
-""",
-    "app/build.gradle.kts": """
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
-
-android {
-    namespace = "com.nomad.smoketest"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "com.nomad.smoketest"
-        minSdk = 24
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-    }
-}
-""",
-    "app/src/main/AndroidManifest.xml": """<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application
-        android:allowBackup="true"
-        android:label="NomadSmokeTestApp"
-        android:supportsRtl="true">
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
-""",
-    "app/src/main/java/com/nomad/smoketest/MainActivity.kt": """package com.nomad.smoketest
+    "java/com/nomad/smoketest/MainActivity.kt": """package com.nomad.smoketest
 
 import android.app.Activity
 import android.os.Bundle
@@ -166,18 +109,15 @@ def run_verification(base_url: str, auth_token: str, execute_build: bool = True)
         "Content-Type": "application/json",
         "Authorization": f"Bearer {auth_token}",
     }
-
     status, body, _ = make_request(
         f"{base_url}/api/v1/builds",
         method="POST",
         headers=headers,
         data=submit_payload,
     )
-
     if status != 202:
         log(f"Build submission failed with status {status}: {body.decode()}", "FAIL")
         sys.exit(1)
-
     accepted_json = json.loads(body.decode())
     build_id = accepted_json["build_id"]
     log(f"Build admitted successfully: build_id={build_id}", "PASS")
@@ -197,12 +137,10 @@ def run_verification(base_url: str, auth_token: str, execute_build: bool = True)
         if status != 200:
             log(f"Status poll failed with status {status}: {body.decode()}", "WARN")
             continue
-
         status_json = json.loads(body.decode())
         state = status_json.get("status")
         duration = status_json.get("duration_seconds")
         log(f"  [Build {build_id}] status={state}, duration={duration}s")
-
         if state in ("SUCCEEDED", "FAILED"):
             terminal_status = status_json
             break
@@ -225,7 +163,6 @@ def run_verification(base_url: str, auth_token: str, execute_build: bool = True)
         method="GET",
         headers={"Authorization": f"Bearer {auth_token}"},
     )
-
     if status != 200:
         log(f"Artifact download failed with status {status}", "FAIL")
         sys.exit(1)

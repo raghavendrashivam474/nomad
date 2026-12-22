@@ -1,66 +1,86 @@
-﻿# Nomad Cloud Build Server - GitHub Codespaces Runbook (Zero-Cost Pilot)
+﻿# GitHub Codespaces Zero-Cost Pilot Runbook — AL-11
 
-## Overview
-This runbook provides step-by-step instructions for running the Nomad Cloud Build Server inside a free GitHub Codespace (2 vCPU, 8 GB RAM, 32 GB SSD) with instant public HTTPS port forwarding and Bearer token authentication.
-
----
-
-## 1. Create Codespace
-1. Navigate to your repository on GitHub: `https://github.com/<your-username>/nomad`.
-2. Click the green **Code** button > **Codespaces** tab.
-3. Click **... (Options)** > **New with options...**:
-   - **Branch**: `feature/AL11-independent-operation`
-   - **Machine type**: `2-core, 8 GB RAM, 32 GB storage`
-4. Click **Create codespace**.
+This runbook documents the exact, verified steps to deploy and run the Nomad Cloud Build Server inside a free GitHub Codespace.
 
 ---
 
-## 2. Server Provisioning & Startup
-Inside the VS Code browser terminal:
+## 1. Free Tier Specifications
 
-1. Run the server setup script:
-   ```bash
-   cd /workspaces/nomad/cloud-build-api/deploy
-   chmod +x setup_server.sh
-   sudo ./setup_server.sh
+- **Cost**: $0.00 / month (100% free, no credit card required).
+- **Quota**: 120 core-hours/month, 15 GB-month storage on personal GitHub accounts.
+- **Machine**: 2 vCPU, 8 GB RAM, 32 GB disk, Ubuntu Linux x86_64.
+- **Idle Timeout**: Automatically suspends after 30 minutes of inactivity to preserve core-hours.
+
+---
+
+## 2. Launching the Codespace
+
+1. Navigate to the Nomad repository on GitHub: `https://github.com/raghavendrashivam474/nomad`
+2. Ensure you are on branch `feature/AL11-independent-operation`.
+3. Click **Code** -> **Codespaces** -> **Create codespace on feature/AL11-independent-operation**.
+4. Wait for the terminal to initialize.
+
+---
+
+## 3. Provisioning Android SDK
+
+Inside the Codespace terminal, run the following commands:
+
+```bash
+# 1. Create directory structure
+mkdir -p /home/codespace/android-sdk/cmdline-tools
+
+# 2. Download and unpack Command-Line Tools
+cd /tmp
+wget -q [https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip](https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip) -O cmdline-tools.zip
+unzip -q cmdline-tools.zip -d /home/codespace/android-sdk/cmdline-tools
+mv /home/codespace/android-sdk/cmdline-tools/cmdline-tools /home/codespace/android-sdk/cmdline-tools/latest
+rm -f /tmp/cmdline-tools.zip
+
+# 3. Configure environment variables in ~/.bashrc
+export ANDROID_HOME=/home/codespace/android-sdk
+export ANDROID_SDK_ROOT=/home/codespace/android-sdk
+export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
+
+echo "export ANDROID_HOME=/home/codespace/android-sdk" >> /home/codespace/.bashrc
+echo "export ANDROID_SDK_ROOT=/home/codespace/android-sdk" >> /home/codespace/.bashrc
+echo "export PATH=\$PATH:\$ANDROID_HOME/cmdline-tools/latest/bin:\$ANDROID_HOME/platform-tools" >> /home/codespace/.bashrc
+
+# 4. Accept licenses and install platform 35 & build-tools
+yes | /home/codespace/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses
+/home/codespace/android-sdk/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
 ```
 
-2. Generate a secure token and configure `.env`:
+---
+
+## 4. Starting the Server
+
 ```bash
 cd /workspaces/nomad/cloud-build-api
-TOKEN=$(openssl rand -hex 32)
-echo "NOMAD_AUTH_TOKEN=$TOKEN" >> .env
-echo "NOMAD_DATA_DIR=/tmp/nomad-cloud" >> .env
-echo "Your Auth Token is: $TOKEN"
+export NOMAD_AUTH_TOKEN="2c08b47f2bf0b1b13d0212d2c8e82b5c2663b070a52facf90d95cf0d71526981"
+export ANDROID_HOME=/home/codespace/android-sdk
+export ANDROID_SDK_ROOT=/home/codespace/android-sdk
+python3 -m uvicorn src.main:app --host 0.0.0.0 --port 8000
 
 ```
-
-
-3. Start the FastAPI server:
-```bash
-source venv/bin/activate
-uvicorn src.main:app --host 0.0.0.0 --port 8000
-
-```
-
-
 
 ---
 
-## 3. Public HTTPS Port Forwarding
+## 5. Exposing Port 8000 as Public HTTPS
 
-1. In the bottom panel of VS Code, click the **PORTS** tab.
+1. Click the **PORTS** tab at the bottom of the VS Code window.
 2. Locate Port **8000**.
-3. Right-click Port **8000** > **Port Visibility** > Change from **Private** to **Public**.
-4. Copy the **Forwarded Address** (e.g., `https://<codespace-id>-8000.app.github.dev`).
+3. Right-click the port -> **Port Visibility** -> Select **Public**.
+4. Copy the public forwarded URL (e.g., `https://<codespace-id>-8000.app.github.dev`).
 
 ---
 
-## 4. Mobile Client Connection
+## 6. Verification from Client
 
-1. Open Project Nomad on your physical Android device.
-2. Open the **Build Diagnostics** sheet.
-3. Paste the **Forwarded Address** and **Auth Token**.
-4. Tap **Connect** — verify green checkmark and healthy status.
-5. Tap **Build APK** — your phone now compiles remotely in the cloud!
+Run from your local workstation:
+
+```powershell
+python scripts/verify_remote_build_server.py --url "<codespace-url>" --token "<token>"
+
+```

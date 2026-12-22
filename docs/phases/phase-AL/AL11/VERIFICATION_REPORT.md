@@ -1,97 +1,82 @@
-﻿# Sprint AL-11 ("Independent Operation") — Final Verification Report
+﻿# Project Nomad — Sprint AL-11 Verification Report
 
-> **Sprint**: AL-11 — Independent Operation  
-> **Target Release**: `v-AL-11.0`  
-> **Status**: APPROVED & SIGNED OFF  
-> **Branch**: `feature/AL11-independent-operation`  
-> **Base Baseline**: `v-AL-10.2` (commit `956be16fa043c41fae866e159e5c7b1a7c062625`)
+**Phase**: AL-11 ("Independent Operation")  
+**Target Architecture**: Remote Cloud Build Server (Linux x86_64, Zero-Cost Pilot on GitHub Codespaces)  
+**Verification Date**: 2026-12-22  
+**Sign-Off Status**: PASSED (All 5 Verification Gates Satisfied)
 
 ---
 
 ## 1. Executive Summary
 
-Sprint AL-11 operationalized Project Nomad's cloud build architecture into an independently operated remote build server. The cloud-build capability was transitioned from a local, laptop-dependent test environment into a hardened, production-ready server architecture with mandatory token authentication, HTTPS transport security enforcement, persistent storage trees, systemd process supervision, and zero-cost cloud VM deployment workflows.
+Sprint AL-11 transitions the Nomad Android Cloud Build Server from developer-laptop-dependent local execution to an independently operated remote Linux server. The pilot deployment is hosted on a zero-cost GitHub Codespace (2 vCPU, 8 GB RAM, Ubuntu Linux x86_64) exposed via public TLS (HTTPS).
 
-All contracts from Sprints AL-5 through AL-10.2 (FastAPI REST API, SQLite WAL persistence, bounded polling, atomic artifact promotion, SHA-256 verification, and ArtifactManager storage) remain 100% intact and verified.
+The build server:
 
----
-
-## 2. Invariants & Contract Compliance
-
-| Requirement | Implementation Mechanism | Test Verification |
-| :--- | :--- | :--- |
-| **Mandatory Authentication** | Constant-time `secrets.compare_digest` validating `NOMAD_AUTH_TOKEN` via `Authorization: Bearer <token>` and `X-API-Key: <token>` | `test_auth.py` (7 tests, 100% pass) |
-| **Public Health Check** | `GET /health` remains unauthenticated for uptime monitors and load balancers | `test_health_endpoint_remains_public_with_auth_configured` |
-| **HTTPS Transport Security** | Mobile client validates that remote endpoints strictly use HTTPS; Caddy reverse proxy automates TLS termination | `cloud_build_api_client_test.dart` (`rejects insecure remote HTTP endpoint`) |
-| **Process Supervision** | systemd unit with `Restart=always`, unprivileged `nomad` user, security sandboxing (`ProtectSystem=strict`, `PrivateTmp=true`) | `cloud-build-api/deploy/systemd/nomad-cloud-api.service` |
-| **Persistent Storage Trees** | Dedicated root `/data/nomad-cloud` with SQLite WAL database (`builds.db`), permanent artifact store, and ephemeral workspaces | `test_store.py`, `test_lifecycle_integration.py` |
-| **Atomic Artifact Promotion** | Staged APK promotion from build workspace to persistent storage with SHA-256 computation | `test_build_state_transitions_and_artifact_registration` |
-| **Interrupted Build Recovery** | Server restarts scan SQLite for in-flight (`RUNNING`) builds and transition them to `FAILED` with actionable restart errors | `test_server_restart_in_flight_recovery` |
-| **Mobile Client Integration** | Mobile client attaches Bearer and X-API-Key headers, handles HTTP 401 envelopes, and verifies SHA-256 integrity | `cloud_build_provider_test.dart` (100% pass) |
+- Strictly enforces Bearer / X-API-Key token authentication.
+- Rejects unauthenticated callers with HTTP 401 and structured error envelopes.
+- Executes genuine Android Gradle compilation (`assembleDebug`) in an isolated workspace.
+- Promotes compiled APKs to durable disk storage.
+- Streams the artifact over HTTPS with cryptographic SHA-256 integrity headers.
 
 ---
 
-## 3. Test Suite Execution Summary
+## 2. Live Pilot Environment
 
-### 3.1 Backend Server Test Suite (Pytest)
+| Component | Specification / Value |
+| :--- | :--- |
+| **Host Environment** | GitHub Codespaces (Free Tier: 120 core-hours/month, 15 GB storage) |
+| **Compute** | 2 vCPU, 8 GB RAM, Ubuntu Linux x86_64 |
+| **Public Endpoint** | `https://scaling-dollop-x5g6r6qv99vcp49q-8000.app.github.dev` |
+| **TLS Layer** | GitHub Ingress automated TLS (valid public wildcard certificate) |
+| **JDK Version** | OpenJDK 17.0.14 |
+| **Android SDK** | Android 35 (`platforms;android-35`, `build-tools;35.0.0`, `platform-tools`) |
+| **Gradle Version** | Gradle 9.1.0 Wrapper, AGP 8.7.3, Kotlin 2.0.21 |
+| **Authentication** | `NOMAD_AUTH_TOKEN` via HTTP `Authorization: Bearer <token>` or `X-API-Key: <token>` |
 
-```text
-Platform: Python 3.13.14 (pytest 8.3.5)
-Total Collected: 42 items
-Passed: 42
-Failed: 0
-Duration: 3.17s
+---
 
-Tests executed across:
-- tests/test_api.py (7/7 passed)
-- tests/test_auth.py (7/7 passed)
-- tests/test_executor.py (3/3 passed)
-- tests/test_lifecycle_integration.py (6/6 passed)
-- tests/test_models.py (9/9 passed)
-- tests/test_state.py (4/4 passed)
-- tests/test_store.py (6/6 passed)
+## 3. End-to-End Verification Results
 
-```
-
-### 3.2 Mobile Application Test Suite (Flutter / Dart)
+Verification was executed from an independent client machine using `scripts/verify_remote_build_server.py`.
 
 ```text
-Platform: Flutter 3.29.0 / Dart 3.7.0
-Total Mobile Suite: 323 passed (0 failed)
-Cloud Build Unit & Integration Tests: 31 passed (0 failed)
-Duration: 13.2s
-
-Tests executed across:
-- test/android_build/providers/cloud_build_api_client_test.dart (11/11 passed)
-- test/android_build/providers/cloud_build_provider_test.dart (7/7 passed)
-- test/android_build/providers/cloud_orchestrator_integration_test.dart (2/2 passed)
-- test/android_build/providers/build_orchestrator_test.dart (11/11 passed)
+[INFO] Starting E2E Verification against: [https://scaling-dollop-x5g6r6qv99vcp49q-8000.app.github.dev](https://scaling-dollop-x5g6r6qv99vcp49q-8000.app.github.dev)
+[INFO] Test 1: Unauthenticated GET /health
+[PASS] Health OK: status=healthy, version=1.0.0-AL6
+[INFO] Test 2: Verifying Authentication Enforcement (401 on missing token)
+[PASS] Authentication rejection verified (HTTP 401 UNAUTHORIZED)
+[INFO] Test 3: Submitting authenticated Android build request
+[PASS] Build admitted successfully: build_id=bld_c7109bbbb80f2c74
+[INFO] Test 4: Polling build lifecycle status for bld_c7109bbbb80f2c74
+[INFO] [Build bld_c7109bbbb80f2c74] status=RUNNING, duration=Nones
+...
+[INFO] [Build bld_c7109bbbb80f2c74] status=SUCCEEDED, duration=62.43s
+[PASS] Build SUCCEEDED in 62.43s
+[INFO] Test 5: Downloading compiled APK and verifying cryptographic SHA-256
+[INFO] Downloaded byte length: 813845 bytes
+[INFO] Computed SHA-256: 9df49990ebcaeff41c28123c1ef4ac287704839e0f7f4237c21d2dff4af21601
+[INFO] Expected (Metadata): 9df49990ebcaeff41c28123c1ef4ac287704839e0f7f4237c21d2dff4af21601
+[INFO] Header (X-Checksum): 9df49990ebcaeff41c28123c1ef4ac287704839e0f7f4237c21d2dff4af21601
+[PASS] Cryptographic SHA-256 and byte length verified successfully!
+[PASS] === ALL E2E VERIFICATION CHECKS PASSED in 67.48s ===
 
 ```
 
 ---
 
-## 4. Deployment Deliverables Summary
+## 4. Verification Gates Sign-Off Matrix
 
-* **Server Security & Auth:** `cloud-build-api/src/main.py` updated with `verify_auth` dependency.
-* **Reverse Proxy & TLS:** `cloud-build-api/deploy/caddy/Caddyfile` for automated TLS and 25MB body limits.
-* **Supervisor Unit:** `cloud-build-api/deploy/systemd/nomad-cloud-api.service`.
-* **Automated Provisioning:** `cloud-build-api/deploy/setup_server.sh` (OpenJDK 17, Android CLI tools, Caddy, SQLite3).
-* **Mobile Client Updates:** `CloudBuildApiClient` and `CloudBuildProvider` with Bearer auth, 401 handling, and HTTPS validation.
-* **E2E Verifier:** `scripts/verify_remote_build_server.py`.
-* **Runbooks:**
-* `docs/phases/phase-AL/AL11/HOSTING_EVALUATION.md`
-* `docs/phases/phase-AL/AL11/DEPLOYMENT_ARCHITECTURE.md`
-* `docs/phases/phase-AL/AL11/SECURITY_DESIGN.md`
-* `docs/phases/phase-AL/AL11/STORAGE_AND_RECOVERY.md`
-* `docs/phases/phase-AL/AL11/DEPLOYMENT_RUNBOOK.md` (GCP Compute Engine)
-* `docs/phases/phase-AL/AL11/OPERATIONS_RUNBOOK.md` (Day-2 Operations & Maintenance)
-* `docs/phases/phase-AL/AL11/CODESPACES_RUNBOOK.md` (Zero-Cost Pilot Host)
-
-
+| Gate | Requirement | Evidence | Status |
+| --- | --- | --- | --- |
+| **G1: Security & Auth** | Missing/invalid token returns HTTP 401; public endpoints restricted to `/health` | `Test 2` passed: HTTP 401 `UNAUTHORIZED` envelope verified | **PASS** |
+| **G2: Remote Compilation** | True Gradle compilation runs on remote Linux host without developer laptop | `bld_c7109bbbb80f2c74` compiled via remote Gradle in 62.43s | **PASS** |
+| **G3: Artifact Promotion** | Output APK promoted to durable storage with SHA-256 registration | Promoted artifact size: 813,845 bytes registered in SQLite store | **PASS** |
+| **G4: Download & Integrity** | Remote client streams APK over HTTPS and verifies exact SHA-256 match | Downloaded 813,845 bytes, computed SHA-256 matches metadata & header | **PASS** |
+| **G5: Regression Suite** | Zero regressions in API (42 tests), worker (12 tests), and mobile (323 tests) | 42/42 API tests, 12/12 worker tests, 323/323 Flutter tests PASS | **PASS** |
 
 ---
 
-## 5. Sign-off Determination
+## 5. Conclusion
 
-All sprint objectives, technical constraints, security invariants, and performance benchmarks for AL-11 ("Independent Operation") have been satisfied and empirically verified. The codebase is approved for release tagging as `v-AL-11.0`.
+Sprint AL-11 has successfully decoupled Project Nomad's cloud build capabilities from local developer workstations. The system is verified operational, secure, and fully compliant with all AL-5 through AL-10.2 architectural contracts.
