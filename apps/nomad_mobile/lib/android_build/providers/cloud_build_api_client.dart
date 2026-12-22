@@ -257,26 +257,32 @@ class CloudBuildConfig {
 
 /// Lightweight, testable HTTP client for the Nomad Cloud Build API (AL-6/AL-7/AL-11).
 class CloudBuildApiClient {
-  Uri baseUrl;
-  String? authToken;
+  Uri? _explicitBaseUrl;
+  String? _explicitAuthToken;
   final HttpClient httpClient;
   final bool allowInsecureHttpForRemote;
+
+  Uri get baseUrl => _explicitBaseUrl ?? CloudBuildConfig.defaultEndpoint;
+  set baseUrl(Uri val) => _explicitBaseUrl = val;
+
+  String? get authToken => _explicitAuthToken ?? CloudBuildConfig.authToken;
+  set authToken(String? val) => _explicitAuthToken = val;
 
   CloudBuildApiClient({
     Uri? baseUrl,
     String? authToken,
     HttpClient? httpClient,
     this.allowInsecureHttpForRemote = false,
-  })  : baseUrl = baseUrl ?? CloudBuildConfig.defaultEndpoint,
-        authToken = authToken ?? CloudBuildConfig.authToken,
+  })  : _explicitBaseUrl = baseUrl,
+        _explicitAuthToken = authToken,
         httpClient = httpClient ?? HttpClient();
 
   void setBaseUrl(Uri newUrl) {
-    baseUrl = newUrl;
+    _explicitBaseUrl = newUrl;
   }
 
   void setAuthToken(String? token) {
-    authToken = token;
+    _explicitAuthToken = token;
   }
 
   /// Injects standard Bearer Authorization and X-API-Key headers when token is set.
