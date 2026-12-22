@@ -1,5 +1,6 @@
 ﻿import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_core/nomad_core.dart';
@@ -72,7 +73,6 @@ void main() {
 
       final provider = CloudBuildProvider(endpoint: serverUri);
       final caps = await provider.getCapabilities();
-
       expect(caps.providerType, equals(BuildProviderType.remoteRunner));
       expect(caps.isAvailable, isTrue);
       expect(caps.supportsCompose, isTrue);
@@ -81,10 +81,8 @@ void main() {
 
     test('getCapabilities reports unavailable when server is unreachable', () async {
       await server.close(force: true);
-
       final provider = CloudBuildProvider(endpoint: serverUri);
       final caps = await provider.getCapabilities();
-
       expect(caps.isAvailable, isFalse);
       expect(caps.unavailableReason, contains('unreachable'));
     });
@@ -93,9 +91,12 @@ void main() {
       final fakeApk = utf8.encode('REAL_COMPILED_APK_BINARY_DATA');
       final fakeSha256 = sha256.convert(fakeApk).toString();
       final progressEvents = <String>[];
+      const expectedToken = 'prov_test_token_xyz';
 
       server.listen((HttpRequest request) async {
         final path = request.uri.path;
+        expect(request.headers.value(HttpHeaders.authorizationHeader), equals('Bearer $expectedToken'));
+
         if (path == '/api/v1/builds' && request.method == 'POST') {
           request.response
             ..statusCode = HttpStatus.accepted
@@ -148,12 +149,14 @@ void main() {
           updatedAt: DateTime.now(),
         ),
       ]);
+
       final fakeContent = FakeContentRepo({
         'file_1': '<manifest package="com.nomad.app"/>',
       });
 
       final provider = CloudBuildProvider(
         endpoint: serverUri,
+        authToken: expectedToken,
         workspaceRepository: fakeWorkspace,
         contentRepository: fakeContent,
         artifactManager: artifactManager,
@@ -170,9 +173,33 @@ void main() {
       final storedArtifacts = await artifactManager.listArtifacts(testProjectId);
       expect(storedArtifacts.length, equals(1));
       expect(storedArtifacts.first.filePath, equals(result.apkPath));
-
       expect(progressEvents, contains('Snapshotting project workspace...'));
       expect(progressEvents, contains('Build accepted (bld_success). Waiting for worker...'));
+    });
+
+    test('handles 401 UNAUTHORIZED rejection with descriptive error message', () async {
+      server.listen((HttpRequest request) {
+        request.response
+          ..statusCode = HttpStatus.unauthorized
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'error': {
+              'code': 'UNAUTHORIZED',
+              'message': 'Authentication failed: Invalid token.',
+            }
+          }))
+          ..close();
+      });
+
+      final provider = CloudBuildProvider(
+        endpoint: serverUri,
+        artifactManager: artifactManager,
+      );
+
+      final result = await provider.build(BuildRequest(projectId: testProjectId));
+      expect(result.status, equals(BuildStatus.failure));
+      expect(result.errorMessage, contains('UNAUTHORIZED'));
+      expect(result.errorMessage, contains('Authentication failed'));
     });
 
     test('rejects download when SHA-256 hash mismatches and cleans temp files', () async {
@@ -205,7 +232,7 @@ void main() {
               'artifact': {
                 'filename': 'app-release.apk',
                 'size_bytes': fakeApk.length,
-                'sha256': badSha256, // Server reports wrong digest
+                'sha256': badSha256,
                 'status': 'AVAILABLE',
               },
             }))
@@ -226,11 +253,9 @@ void main() {
       );
 
       final result = await provider.build(BuildRequest(projectId: testProjectId));
-
       expect(result.status, equals(BuildStatus.failure));
       expect(result.errorMessage, contains('SHA-256 mismatch'));
 
-      // Ensure no artifact was stored in ArtifactManager
       final storedArtifacts = await artifactManager.listArtifacts(testProjectId);
       expect(storedArtifacts, isEmpty);
     });
@@ -269,7 +294,6 @@ void main() {
       );
 
       final result = await provider.build(BuildRequest(projectId: testProjectId));
-
       expect(result.status, equals(BuildStatus.failure));
       expect(result.errorMessage, contains('Compilation error in MainActivity.kt'));
       expect(result.log, contains('Unresolved reference'));
@@ -284,7 +308,6 @@ void main() {
             ..write(jsonEncode({'build_id': 'bld_cancel', 'status': 'ACCEPTED', 'created_at': '', 'poll_url': ''}))
             ..close();
         } else {
-          // Stay in RUNNING state
           request.response
             ..statusCode = HttpStatus.ok
             ..headers.contentType = ContentType.json
@@ -299,7 +322,6 @@ void main() {
         pollInterval: const Duration(milliseconds: 50),
       );
 
-      // Cancel shortly after starting
       Future.delayed(const Duration(milliseconds: 80), () => provider.cancel());
 
       final result = await provider.build(BuildRequest(
@@ -312,4 +334,3 @@ void main() {
     });
   });
 }
-

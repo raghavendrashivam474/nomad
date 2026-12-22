@@ -1,5 +1,6 @@
 ﻿import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_mobile/android_build/providers/cloud_build_api_client.dart';
 import 'package:path/path.dart' as p;
@@ -82,6 +83,52 @@ void main() {
       expect(resp.buildId, equals('bld_abc123'));
       expect(resp.status, equals('ACCEPTED'));
       expect(resp.pollUrl, contains('bld_abc123'));
+    });
+
+    test('injects Authorization Bearer and X-API-Key headers when token is set', () async {
+      const testToken = 'secret_test_token_12345';
+      final authedClient = CloudBuildApiClient(
+        baseUrl: serverUri,
+        authToken: testToken,
+      );
+
+      server.listen((HttpRequest request) {
+        expect(request.headers.value(HttpHeaders.authorizationHeader), equals('Bearer $testToken'));
+        expect(request.headers.value('X-API-Key'), equals(testToken));
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({'status': 'healthy', 'version': '1.0.0', 'active_builds': 0, 'queued_builds': 0, 'total_tracked_builds': 0}))
+          ..close();
+      });
+
+      final health = await authedClient.checkHealth();
+      expect(health.isHealthy, isTrue);
+      authedClient.close(force: true);
+    });
+
+    test('submitBuild parses 401 UNAUTHORIZED error envelope', () async {
+      server.listen((HttpRequest request) {
+        request.response
+          ..statusCode = HttpStatus.unauthorized
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'error': {
+              'code': 'UNAUTHORIZED',
+              'message': 'Invalid or missing authentication token.',
+            }
+          }))
+          ..close();
+      });
+
+      expect(
+        () => client.submitBuild(const CloudBuildSubmissionRequest(files: {})),
+        throwsA(isA<CloudApiException>()
+            .having((e) => e.statusCode, 'statusCode', equals(401))
+            .having((e) => e.code, 'code', equals('UNAUTHORIZED'))
+            .having((e) => e.isUnauthorized, 'isUnauthorized', isTrue)
+            .having((e) => e.message, 'message', contains('Invalid or missing'))),
+      );
     });
 
     test('submitBuild parses 503 CAPACITY_REACHED error envelope', () async {
@@ -215,9 +262,22 @@ void main() {
       expect(await targetFile.exists(), isFalse);
     });
 
+    test('rejects insecure remote HTTP endpoint by default', () async {
+      final insecureRemoteClient = CloudBuildApiClient(
+        baseUrl: Uri.parse('http://build.nomad.example.com:8000'),
+      );
+
+      expect(
+        () => insecureRemoteClient.checkHealth(),
+        throwsA(isA<CloudApiException>()
+            .having((e) => e.code, 'code', equals('INSECURE_ENDPOINT'))
+            .having((e) => e.message, 'message', contains('HTTPS'))),
+      );
+      insecureRemoteClient.close(force: true);
+    });
+
     test('handles unreachable socket gracefully', () async {
       await server.close(force: true); // close server immediately
-
       expect(
         () => client.checkHealth(),
         throwsA(isA<CloudApiException>()

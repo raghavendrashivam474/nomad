@@ -8,35 +8,42 @@ import '../build_result.dart';
 import 'build_provider.dart';
 import 'cloud_build_api_client.dart';
 
-/// Callback invoked when remote build status, phase, or logs update.
-/// Holds runtime configuration for Cloud Build connections across projects.
-class CloudBuildConfig {
-  static Uri defaultEndpoint = Uri.parse('http://172.16.37.102:8000');
-}
 typedef CloudBuildProgressCallback = void Function(String statusMessage, String? logSnippet);
 
-/// Executes Android builds remotely via the Nomad Cloud Build API (AL-6/AL-7).
+/// Executes Android builds remotely via the Nomad Cloud Build API (AL-6/AL-7/AL-11).
 class CloudBuildProvider implements BuildProvider {
-  void setEndpoint(Uri newEndpoint) { apiClient.setBaseUrl(newEndpoint); }
   final CloudBuildApiClient apiClient;
   final WorkspaceRepository? workspaceRepository;
   final FileContentRepository? contentRepository;
   final ArtifactManager? artifactManager;
   final CloudBuildProgressCallback? onProgress;
   final Duration pollInterval;
-
   bool _isCancelled = false;
   String? _activeBuildId;
 
   CloudBuildProvider({
     CloudBuildApiClient? apiClient,
     Uri? endpoint,
+    String? authToken,
     this.workspaceRepository,
     this.contentRepository,
     this.artifactManager,
     this.onProgress,
     this.pollInterval = const Duration(seconds: 2),
-  }) : apiClient = apiClient ?? CloudBuildApiClient(baseUrl: endpoint ?? CloudBuildConfig.defaultEndpoint);
+    bool allowInsecureHttpForRemote = false,
+  }) : apiClient = apiClient ??
+            CloudBuildApiClient(
+              baseUrl: endpoint ?? CloudBuildConfig.defaultEndpoint,
+              authToken: authToken ?? CloudBuildConfig.authToken,
+              allowInsecureHttpForRemote: allowInsecureHttpForRemote,
+            );
+
+  void setEndpoint(Uri newEndpoint, {String? authToken}) {
+    apiClient.setBaseUrl(newEndpoint);
+    if (authToken != null) {
+      apiClient.setAuthToken(authToken);
+    }
+  }
 
   /// Currently active remote build ID, if any.
   String? get activeBuildId => _activeBuildId;
@@ -81,7 +88,6 @@ class CloudBuildProvider implements BuildProvider {
     if (workspaceRepository == null || contentRepository == null) {
       return {};
     }
-
     final nodes = await workspaceRepository!.getNodesForProject(projectId);
     final nodeMap = <EntityId, FileNode>{for (final n in nodes) n.id: n};
 
@@ -157,7 +163,6 @@ class CloudBuildProvider implements BuildProvider {
   }
 
   /// Resolves the project name slug for API submission, sanitizing spaces and special chars.
-  /// The human-readable display name is preserved in AndroidManifest.xml / strings.xml.
   String _resolveProjectName(EntityId projectId, Map<String, String> files) {
     String? rawName;
 
@@ -208,7 +213,6 @@ class CloudBuildProvider implements BuildProvider {
       // 1. Snapshot workspace files from SQLite
       onProgress?.call('Snapshotting project workspace...', null);
       final files = await _snapshotProjectFiles(request.projectId);
-
       if (_isCancelled) {
         sw.stop();
         return BuildResult(
@@ -223,7 +227,6 @@ class CloudBuildProvider implements BuildProvider {
       final projectName = _resolveProjectName(request.projectId, files);
       final packageName = _resolvePackageName(files);
       final timeoutSecs = request.timeout.inSeconds.clamp(10, 900);
-
       final submission = CloudBuildSubmissionRequest(
         projectName: projectName,
         packageName: packageName,
@@ -328,13 +331,11 @@ class CloudBuildProvider implements BuildProvider {
       // 6. Handle Compilation Success & Artifact Delivery
       if (latestStatus.isSuccess) {
         onProgress?.call('Build succeeded! Retrieving APK artifact...', null);
-
         final storedPath = await _downloadVerifyAndStoreArtifact(
           buildId: accepted.buildId,
           projectId: request.projectId,
           metadata: latestStatus.artifact,
         );
-
         sw.stop();
         return BuildResult(
           status: BuildStatus.success,

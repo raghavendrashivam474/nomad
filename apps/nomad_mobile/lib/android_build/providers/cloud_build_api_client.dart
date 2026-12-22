@@ -1,5 +1,4 @@
-﻿import 'cloud_build_provider.dart';
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,6 +15,8 @@ class CloudApiException implements Exception {
     required this.message,
     this.details,
   });
+
+  bool get isUnauthorized => statusCode == HttpStatus.unauthorized || code == 'UNAUTHORIZED';
 
   @override
   String toString() => 'CloudApiException(HTTP $statusCode $code: $message)';
@@ -214,22 +215,85 @@ class DownloadedArtifactResult {
   });
 }
 
-/// Lightweight, testable HTTP client for the Nomad Cloud Build API (AL-6/AL-7).
+/// Holds runtime configuration for Cloud Build connections.
+class CloudBuildConfig {
+  /// Default endpoint URL (falls back to local test loopback if unconfigured).
+  static Uri defaultEndpoint = Uri.parse('http://127.0.0.1:8000');
+
+  /// Global authentication token used when no instance token is provided.
+  static String? authToken;
+
+  /// Returns true if [uri] is a loopback or local private IP address.
+  static bool isLoopbackOrLocal(Uri uri) {
+    final host = uri.host.toLowerCase();
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host.startsWith('192.168.') ||
+        host.startsWith('10.') ||
+        (host.startsWith('172.') && _is172Private(host));
+  }
+
+  static bool _is172Private(String host) {
+    final parts = host.split('.');
+    if (parts.length < 2) return false;
+    final second = int.tryParse(parts[1]);
+    return second != null && second >= 16 && second <= 31;
+  }
+
+  /// Validates endpoint security: remote (non-local) endpoints must use HTTPS.
+  static void validateEndpointSecurity(Uri uri, {bool allowInsecureHttpForRemote = false}) {
+    if (uri.scheme == 'https') return;
+    if (isLoopbackOrLocal(uri)) return;
+    if (allowInsecureHttpForRemote) return;
+
+    throw CloudApiException(
+      statusCode: 0,
+      code: 'INSECURE_ENDPOINT',
+      message: 'Remote Cloud Build endpoints must use HTTPS for transport security (got: $uri).',
+    );
+  }
+}
+
+/// Lightweight, testable HTTP client for the Nomad Cloud Build API (AL-6/AL-7/AL-11).
 class CloudBuildApiClient {
   Uri baseUrl;
-  void setBaseUrl(Uri newUrl) { baseUrl = newUrl; }
+  String? authToken;
   final HttpClient httpClient;
+  final bool allowInsecureHttpForRemote;
 
   CloudBuildApiClient({
     Uri? baseUrl,
+    String? authToken,
     HttpClient? httpClient,
+    this.allowInsecureHttpForRemote = false,
   })  : baseUrl = baseUrl ?? CloudBuildConfig.defaultEndpoint,
+        authToken = authToken ?? CloudBuildConfig.authToken,
         httpClient = httpClient ?? HttpClient();
+
+  void setBaseUrl(Uri newUrl) {
+    baseUrl = newUrl;
+  }
+
+  void setAuthToken(String? token) {
+    authToken = token;
+  }
+
+  /// Injects standard Bearer Authorization and X-API-Key headers when token is set.
+  void _applyAuth(HttpClientRequest req) {
+    final token = authToken ?? CloudBuildConfig.authToken;
+    if (token != null && token.trim().isNotEmpty) {
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${token.trim()}');
+      req.headers.set('X-API-Key', token.trim());
+    }
+  }
 
   /// Checks connectivity and status against GET /health.
   Future<CloudHealthResponse> checkHealth({Duration timeout = const Duration(seconds: 4)}) async {
     try {
+      CloudBuildConfig.validateEndpointSecurity(baseUrl, allowInsecureHttpForRemote: allowInsecureHttpForRemote);
       final req = await httpClient.getUrl(baseUrl.resolve('/health')).timeout(timeout);
+      _applyAuth(req);
       final res = await req.close().timeout(timeout);
       final body = await utf8.decodeStream(res).timeout(timeout);
 
@@ -239,6 +303,8 @@ class CloudBuildApiClient {
       } else {
         throw _parseError(res.statusCode, body);
       }
+    } on CloudApiException {
+      rethrow;
     } on SocketException catch (e) {
       throw CloudApiException(
         statusCode: 0,
@@ -260,8 +326,10 @@ class CloudBuildApiClient {
     Duration timeout = const Duration(seconds: 15),
   }) async {
     try {
+      CloudBuildConfig.validateEndpointSecurity(baseUrl, allowInsecureHttpForRemote: allowInsecureHttpForRemote);
       final req = await httpClient.postUrl(baseUrl.resolve('/api/v1/builds')).timeout(timeout);
       req.headers.contentType = ContentType.json;
+      _applyAuth(req);
       req.write(jsonEncode(request.toJson()));
 
       final res = await req.close().timeout(timeout);
@@ -273,6 +341,8 @@ class CloudBuildApiClient {
       } else {
         throw _parseError(res.statusCode, body);
       }
+    } on CloudApiException {
+      rethrow;
     } on SocketException catch (e) {
       throw CloudApiException(
         statusCode: 0,
@@ -294,7 +364,10 @@ class CloudBuildApiClient {
     Duration timeout = const Duration(seconds: 6),
   }) async {
     try {
+      CloudBuildConfig.validateEndpointSecurity(baseUrl, allowInsecureHttpForRemote: allowInsecureHttpForRemote);
       final req = await httpClient.getUrl(baseUrl.resolve('/api/v1/builds/$buildId')).timeout(timeout);
+      _applyAuth(req);
+
       final res = await req.close().timeout(timeout);
       final body = await utf8.decodeStream(res).timeout(timeout);
 
@@ -304,6 +377,8 @@ class CloudBuildApiClient {
       } else {
         throw _parseError(res.statusCode, body);
       }
+    } on CloudApiException {
+      rethrow;
     } on SocketException catch (e) {
       throw CloudApiException(
         statusCode: 0,
@@ -320,17 +395,17 @@ class CloudBuildApiClient {
   }
 
   /// Downloads the compiled APK for a succeeded build (GET /api/v1/builds/{build_id}/artifact).
-  ///
-  /// Streams the binary data into [destinationFile] and returns the server's X-Checksum-SHA256 header.
   Future<DownloadedArtifactResult> downloadArtifact({
     required String buildId,
     required File destinationFile,
     Duration timeout = const Duration(minutes: 3),
   }) async {
     try {
+      CloudBuildConfig.validateEndpointSecurity(baseUrl, allowInsecureHttpForRemote: allowInsecureHttpForRemote);
       final req = await httpClient.getUrl(baseUrl.resolve('/api/v1/builds/$buildId/artifact')).timeout(timeout);
-      final res = await req.close().timeout(timeout);
+      _applyAuth(req);
 
+      final res = await req.close().timeout(timeout);
       if (res.statusCode == HttpStatus.ok) {
         final checksumHeader = res.headers.value('X-Checksum-SHA256') ??
             res.headers.value('x-checksum-sha256');
@@ -358,6 +433,8 @@ class CloudBuildApiClient {
         final body = await utf8.decodeStream(res).timeout(const Duration(seconds: 5));
         throw _parseError(res.statusCode, body);
       }
+    } on CloudApiException {
+      rethrow;
     } on SocketException catch (e) {
       throw CloudApiException(
         statusCode: 0,
@@ -385,6 +462,9 @@ class CloudBuildApiClient {
 
     String defaultCode;
     switch (statusCode) {
+      case HttpStatus.unauthorized:
+        defaultCode = 'UNAUTHORIZED';
+        break;
       case HttpStatus.notFound:
         defaultCode = 'RESOURCE_NOT_FOUND';
         break;
