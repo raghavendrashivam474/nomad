@@ -53,6 +53,7 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
   bool _isInstalling = false;
   String? _installStatusMessage;
   late final TextEditingController _endpointController;
+  late final TextEditingController _tokenController;
   String? _cloudHealthStatus;
 
   @override
@@ -60,6 +61,7 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
     super.initState();
     _adbService = widget.adbService ?? AdbService();
     _endpointController = TextEditingController(text: CloudBuildConfig.defaultEndpoint.toString());
+    _tokenController = TextEditingController(text: CloudBuildConfig.authToken ?? '');
     if (widget.initialDevices != null) {
       _devices = widget.initialDevices!;
     } else {
