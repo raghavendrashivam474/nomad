@@ -1,0 +1,40 @@
+﻿# Nomad Cloud Build API Reverse Proxy (AL-11)
+# Replace {$NOMAD_DOMAIN:builds.example.com} with your actual registered domain
+
+{$NOMAD_DOMAIN:builds.example.com} {
+    encode gzip zstd
+
+    # Security Headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Request Body Size Limit (25MB for project zip/json payloads)
+    request_body {
+        max_size 25MB
+    }
+
+    # Reverse Proxy to local Uvicorn process
+    reverse_proxy 127.0.0.1:8000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+
+        # Health check probe passthrough
+        health_uri /health
+        health_interval 30s
+        health_timeout 5s
+    }
+
+    log {
+        output file /var/log/caddy/nomad_builds.log {
+            roll_size 10MB
+            roll_keep 5
+        }
+    }
+}

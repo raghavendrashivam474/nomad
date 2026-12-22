@@ -1,0 +1,31 @@
+﻿[Unit]
+Description=Nomad Cloud Build API Service (AL-11)
+After=network.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nomad
+Group=nomad
+WorkingDirectory=/opt/nomad/cloud-build-api
+EnvironmentFile=/etc/nomad/cloud-build.env
+
+# Execution
+ExecStart=/opt/nomad/venv/bin/uvicorn src.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+
+# Restart policies for independent operation
+Restart=always
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+
+# Sandboxing & Resource constraints
+LimitNOFILE=65536
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/data/nomad-cloud /tmp/nomad-builds /tmp/nomad-outputs /opt/nomad/cloud-build-api/workspaces
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 ﻿"""
-Nomad Cloud Build API Server — AL-7 (ADR-006, ADR-007)
+Nomad Cloud Build API Server — AL-7 (ADR-006, ADR-007) / AL-11 (Security Hardened)
 FastAPI application with bounded admission, SQLite persistence,
-durable artifact delivery, and deterministic lifecycle states.
+durable artifact delivery, deterministic lifecycle states, and token authentication.
 """
 import os
 import secrets
@@ -9,7 +9,7 @@ import logging
 import datetime
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, Request, Response, Depends, status
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.exceptions import RequestValidationError
 from .models import (
@@ -67,11 +67,11 @@ MAX_ACTIVE_WORKERS = int(os.getenv("MAX_ACTIVE_WORKERS", "1"))
 MAX_IN_FLIGHT = int(os.getenv("MAX_IN_FLIGHT", "4"))
 ARTIFACT_TTL_SECONDS = float(os.getenv("ARTIFACT_TTL_SECONDS", "3600"))
 
+# State and Executor singletons
 state_mgr = BuildStateManager(
     db_path=NOMAD_DB_PATH,
-    max_records=500,
     max_active=MAX_ACTIVE_WORKERS,
-    max_in_flight=MAX_IN_FLIGHT
+    max_in_flight=MAX_IN_FLIGHT,
 )
 
 executor = BuildExecutor(
@@ -96,8 +96,46 @@ def _json_error(status_code: int, code: str, message: str, headers: Optional[dic
     )
 
 
+class AuthError(Exception):
+    """Custom exception raised when authentication credentials fail."""
+    def __init__(self, code: str, message: str, status_code: int = status.HTTP_401_UNAUTHORIZED):
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+def verify_auth(request: Request):
+    """
+    Enforces Bearer token or X-API-Key authentication against NOMAD_AUTH_TOKEN.
+    If NOMAD_AUTH_TOKEN is unset or empty, the server operates in unauthenticated dev mode.
+    """
+    auth_token = os.getenv("NOMAD_AUTH_TOKEN", "").strip()
+    if not auth_token:
+        return
+
+    # Check Authorization header (Bearer <token>)
+    auth_header = request.headers.get("Authorization", "").strip()
+    provided_token = ""
+    if auth_header.lower().startswith("bearer "):
+        provided_token = auth_header[7:].strip()
+    elif not provided_token:
+        # Check X-API-Key fallback header
+        provided_token = request.headers.get("X-API-Key", "").strip()
+
+    if not provided_token or not secrets.compare_digest(provided_token, auth_token):
+        raise AuthError(
+            code="UNAUTHORIZED",
+            message="Valid authentication token required in 'Authorization: Bearer <token>' or 'X-API-Key' header."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    auth_configured = bool(os.getenv("NOMAD_AUTH_TOKEN", "").strip())
+    if auth_configured:
+        logger.info("Security: NOMAD_AUTH_TOKEN is active. Protected endpoints require valid Bearer token.")
+    else:
+        logger.warning("Security Warning: NOMAD_AUTH_TOKEN is unset. Operating in unauthenticated dev mode.")
     executor.start()
     yield
     executor.shutdown()
@@ -122,8 +160,19 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
+@app.exception_handler(AuthError)
+async def auth_exception_handler(request: Request, exc: AuthError):
+    return _json_error(
+        status_code=exc.status_code,
+        code=exc.code,
+        message=exc.message,
+        headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
 @app.get("/health", response_model=HealthResponse)
 def get_health():
+    """Public operational health and queue diagnostic probe."""
     counts = state_mgr.get_counts()
     return HealthResponse(
         status="healthy",
@@ -138,14 +187,18 @@ def get_health():
     "/api/v1/builds",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=BuildAcceptedResponse,
+    dependencies=[Depends(verify_auth)],
     responses={
+        401: {"model": ErrorResponse, "description": "Authentication required"},
         503: {"model": ErrorResponse, "description": "Server capacity reached"},
         422: {"model": ErrorResponse, "description": "Validation error"},
     }
 )
 def create_build(req: BuildRequest, request: Request):
+    """Submits and admits an Android project build for background compilation."""
     build_id = f"bld_{secrets.token_hex(8)}"
     created_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
     record = BuildRecord(
         build_id=build_id,
         status=BuildStatus.ACCEPTED,
@@ -169,6 +222,7 @@ def create_build(req: BuildRequest, request: Request):
 
     base_url = str(request.base_url).rstrip("/")
     poll_url = f"{base_url}/api/v1/builds/{build_id}"
+
     executor.submit_build(record, req.model_dump())
 
     return BuildAcceptedResponse(
@@ -182,11 +236,14 @@ def create_build(req: BuildRequest, request: Request):
 @app.get(
     "/api/v1/builds/{build_id}",
     response_model=BuildStatusResponse,
+    dependencies=[Depends(verify_auth)],
     responses={
+        401: {"model": ErrorResponse, "description": "Authentication required"},
         404: {"model": ErrorResponse, "description": "Build not found"},
     }
 )
 def get_build_status(build_id: str, request: Request):
+    """Retrieves current lifecycle status, execution duration, and log tail for a build."""
     rec = state_mgr.get_build(build_id)
     if not rec:
         return _json_error(
@@ -194,20 +251,24 @@ def get_build_status(build_id: str, request: Request):
             code="BUILD_NOT_FOUND",
             message=f"Build ID '{build_id}' was not found."
         )
+
     base_url = str(request.base_url).rstrip("/")
     return rec.to_status_response(base_url)
 
 
 @app.get(
     "/api/v1/builds/{build_id}/artifact",
+    dependencies=[Depends(verify_auth)],
     responses={
         200: {"description": "Binary APK download"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
         404: {"model": ErrorResponse, "description": "Build or artifact not found"},
         409: {"model": ErrorResponse, "description": "Build has not succeeded"},
         410: {"model": ErrorResponse, "description": "Artifact expired and deleted"},
     }
 )
 def download_artifact(build_id: str):
+    """Streams verified APK artifact binary with X-Checksum-SHA256 header."""
     rec = state_mgr.get_build(build_id)
     if not rec:
         return _json_error(
@@ -249,4 +310,3 @@ def download_artifact(build_id: str):
         filename=rec.artifact.filename if rec.artifact else f"{build_id}.apk",
         headers=headers,
     )
-
