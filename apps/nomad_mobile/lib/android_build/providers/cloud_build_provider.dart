@@ -33,8 +33,8 @@ class CloudBuildProvider implements BuildProvider {
     bool allowInsecureHttpForRemote = false,
   }) : apiClient = apiClient ??
             CloudBuildApiClient(
-              baseUrl: endpoint ?? CloudBuildConfig.defaultEndpoint,
-              authToken: authToken ?? CloudBuildConfig.authToken,
+              baseUrl: endpoint,
+              authToken: authToken,
               allowInsecureHttpForRemote: allowInsecureHttpForRemote,
             );
 

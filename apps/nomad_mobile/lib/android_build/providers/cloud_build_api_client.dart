@@ -422,10 +422,18 @@ class CloudBuildApiClient {
 
         final sink = destinationFile.openWrite();
         try {
-          await res.pipe(sink).timeout(timeout);
-        } catch (e) {
+          await sink.addStream(res).timeout(timeout);
+          await sink.flush();
           await sink.close();
-          if (await destinationFile.exists()) await destinationFile.delete();
+        } catch (e) {
+          try {
+            await sink.close();
+          } catch (_) {}
+          if (await destinationFile.exists()) {
+            try {
+              await destinationFile.delete();
+            } catch (_) {}
+          }
           rethrow;
         }
 

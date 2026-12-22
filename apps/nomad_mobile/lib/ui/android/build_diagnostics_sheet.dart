@@ -92,11 +92,13 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
 
   Future<void> _applyAndTestEndpoint() async {
     final raw = _endpointController.text.trim();
+    final rawToken = _tokenController.text.trim();
     if (raw.isEmpty) return;
     try {
       final uri = Uri.parse(raw);
       CloudBuildConfig.defaultEndpoint = uri;
-      final client = CloudBuildApiClient(baseUrl: uri);
+      CloudBuildConfig.authToken = rawToken.isNotEmpty ? rawToken : null;
+      final client = CloudBuildApiClient(baseUrl: uri, authToken: CloudBuildConfig.authToken);
       final health = await client.checkHealth(timeout: const Duration(seconds: 4));
       if (mounted) {
         setState(() {
@@ -429,22 +431,36 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
               Icon(Icons.cloud_sync_outlined, size: 16, color: theme.colorScheme.primary),
               const SizedBox(width: 6),
               Text(
-                'Cloud Build API Server',
+                'Cloud Build API Server (AL-11 Remote)',
                 style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _endpointController,
+            decoration: const InputDecoration(
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              border: OutlineInputBorder(),
+              labelText: 'Endpoint URL (HTTPS)',
+              hintText: 'https://<your-server-id>.app.github.dev',
+            ),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
           ),
           const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: TextField(
-                  controller: _endpointController,
+                  controller: _tokenController,
+                  obscureText: true,
                   decoration: const InputDecoration(
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     border: OutlineInputBorder(),
-                    hintText: 'http://<PC-LAN-IP>:8000',
+                    labelText: 'NOMAD_AUTH_TOKEN',
+                    hintText: 'Enter secret auth token',
                   ),
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
                 ),
