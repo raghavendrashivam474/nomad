@@ -1,6 +1,7 @@
 ﻿import 'android_starter_template.dart';
 import 'android_template.dart';
 import 'android_template_config.dart';
+import 'starters/good_hours_starter.dart';
 import 'starters/memo_starter.dart';
 import 'starters/penny_starter.dart';
 import 'starters/progress_starter.dart';
@@ -70,7 +71,7 @@ class AndroidTemplateGenerator {
         return _generateStarterProject(
           packageName: _packageNames[AndroidStarterTemplate.goodHours]!,
           projectName: projectName,
-          kotlinFiles: _goodHoursPlaceholderFiles(),
+          kotlinFiles: GoodHoursStarter.kotlinFiles,
         );
     }
   }
@@ -118,51 +119,4 @@ class AndroidTemplateGenerator {
     }
     return files;
   }
-
-  // ── Placeholders for templates implemented in later blocks ──────
-
-  static Map<String, String> _pennyPlaceholderFiles() =>
-      {'MainActivity.kt': _placeholder('com.nomad.penny', 'Penny')};
-
-  static Map<String, String> _progressPlaceholderFiles() =>
-      {'MainActivity.kt': _placeholder('com.nomad.progress', 'Progress')};
-
-  static Map<String, String> _goodHoursPlaceholderFiles() =>
-      {'MainActivity.kt': _placeholder('com.nomad.goodhours', 'GoodHours')};
-
-  static String _placeholder(String packageName, String label) => '''
-package $packageName
-
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(text = "$label — starter under construction")
-                    }
-                }
-            }
-        }
-    }
 }
-''';
-}
-
-
