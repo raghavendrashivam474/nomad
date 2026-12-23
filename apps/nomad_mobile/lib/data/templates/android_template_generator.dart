@@ -2,6 +2,7 @@
 import 'android_template.dart';
 import 'android_template_config.dart';
 import 'starters/memo_starter.dart';
+import 'starters/penny_starter.dart';
 
 /// Dispatches Android project generation based on the selected starter
 /// template.
@@ -54,7 +55,7 @@ class AndroidTemplateGenerator {
         return _generateStarterProject(
           packageName: _packageNames[AndroidStarterTemplate.penny]!,
           projectName: projectName,
-          kotlinFiles: _pennyPlaceholderFiles(),
+          kotlinFiles: PennyStarter.kotlinFiles,
         );
 
       case AndroidStarterTemplate.progress:
@@ -162,3 +163,4 @@ class MainActivity : ComponentActivity() {
 }
 ''';
 }
+
