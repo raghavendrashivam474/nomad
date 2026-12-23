@@ -4,7 +4,6 @@ import '../../android_build/adb_service.dart';
 import '../../android_build/android_build_controller.dart';
 import '../../android_build/build_result.dart';
 import '../../android_build/build_error_classifier.dart';
-import '../../android_build/providers/cloud_build_provider.dart';
 import '../../android_build/providers/cloud_build_api_client.dart';
 import '../../branding/nomad_brand.dart';
 
@@ -487,3 +486,4 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
     );
   }
 }
+
