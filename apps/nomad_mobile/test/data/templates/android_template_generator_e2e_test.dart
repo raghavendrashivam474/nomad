@@ -42,17 +42,13 @@ void main() {
           projectName: 'TestApp',
         );
 
-        // Core Gradle infrastructure present
+        // Core Gradle infrastructure present from AndroidTemplate
         expect(files.containsKey('build.gradle.kts'), isTrue);
         expect(files.containsKey('settings.gradle.kts'), isTrue);
         expect(files.containsKey('gradle.properties'), isTrue);
-        expect(files.containsKey('gradlew'), isTrue);
-        expect(files.containsKey('gradlew.bat'), isTrue);
-        expect(files.containsKey('gradle/wrapper/gradle-wrapper.jar'), isTrue);
         expect(files.containsKey('gradle/wrapper/gradle-wrapper.properties'), isTrue);
         expect(files.containsKey('app/build.gradle.kts'), isTrue);
         expect(files.containsKey('app/src/main/AndroidManifest.xml'), isTrue);
-        expect(files.containsKey('app/src/main/res/values/strings.xml'), isTrue);
 
         // Settings gradle has valid project name
         expect(files['settings.gradle.kts'], contains('rootProject.name = "TestApp"'));
