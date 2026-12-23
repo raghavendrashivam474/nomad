@@ -111,6 +111,20 @@ class CompanionBuildProvider implements BuildProvider {
       onProgress?.call('Snapshotting project workspace...', null);
       final files = await _snapshotProjectFiles(request.projectId);
 
+      // Apply dynamic in-memory AndroidManifest.xml app identity label patch if requested
+      if (request.identitySettings != null) {
+        final label = request.identitySettings!.escapedXmlDisplayName;
+        for (final entry in files.entries.toList()) {
+          if (entry.key.toLowerCase().endsWith('androidmanifest.xml')) {
+            final patched = entry.value.replaceAllMapped(
+              RegExp(r'(<application[^>]*?android:label=")[^"]*(")', caseSensitive: false),
+              (match) => '${match.group(1)}$label${match.group(2)}',
+            );
+            files[entry.key] = patched;
+          }
+        }
+      }
+
       if (_isCancelled) {
         sw.stop();
         return BuildResult(
@@ -206,6 +220,7 @@ class CompanionBuildProvider implements BuildProvider {
                 jobId: jobId,
                 projectId: request.projectId,
                 expectedSha256: statusJson['apkSha256'] as String?,
+                customFileName: request.identitySettings?.apkFileName,
               );
             }
 
@@ -277,6 +292,7 @@ class CompanionBuildProvider implements BuildProvider {
     required String jobId,
     required EntityId projectId,
     String? expectedSha256,
+    String? customFileName,
   }) async {
     File? tempApk;
     try {
@@ -302,6 +318,7 @@ class CompanionBuildProvider implements BuildProvider {
       final stored = await artifactManager!.storeArtifact(
         projectId: projectId,
         sourceApkPath: tempApk.path,
+        customFileName: customFileName,
       );
 
       if (await tempApk.exists()) {
@@ -332,3 +349,4 @@ class CompanionBuildProvider implements BuildProvider {
     } catch (_) {}
   }
 }
+

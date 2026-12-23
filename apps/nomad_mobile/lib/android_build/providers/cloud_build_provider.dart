@@ -213,6 +213,21 @@ class CloudBuildProvider implements BuildProvider {
       // 1. Snapshot workspace files from SQLite
       onProgress?.call('Snapshotting project workspace...', null);
       final files = await _snapshotProjectFiles(request.projectId);
+
+        // Apply dynamic in-memory AndroidManifest.xml app identity label patch if requested
+        if (request.identitySettings != null) {
+          final label = request.identitySettings!.escapedXmlDisplayName;
+          for (final entry in files.entries.toList()) {
+            if (entry.key.toLowerCase().endsWith('androidmanifest.xml')) {
+              // Replace android:label="..." on <application> tag
+              final patched = entry.value.replaceAllMapped(
+                RegExp(r'(<application[^>]*?android:label=")[^"]*(")', caseSensitive: false),
+                (match) => '${match.group(1)}$label${match.group(2)}',
+              );
+              files[entry.key] = patched;
+            }
+          }
+        }
       if (_isCancelled) {
         sw.stop();
         return BuildResult(
@@ -332,10 +347,11 @@ class CloudBuildProvider implements BuildProvider {
       if (latestStatus.isSuccess) {
         onProgress?.call('Build succeeded! Retrieving APK artifact...', null);
         final storedPath = await _downloadVerifyAndStoreArtifact(
-          buildId: accepted.buildId,
-          projectId: request.projectId,
-          metadata: latestStatus.artifact,
-        );
+            buildId: accepted.buildId,
+            projectId: request.projectId,
+            metadata: latestStatus.artifact,
+            customFileName: request.identitySettings?.apkFileName,
+          );
         sw.stop();
         return BuildResult(
           status: BuildStatus.success,
@@ -376,6 +392,7 @@ class CloudBuildProvider implements BuildProvider {
     required String buildId,
     required EntityId projectId,
     CloudArtifactMetadata? metadata,
+    String? customFileName,
   }) async {
     final tempDir = Directory.systemTemp;
     final tempApk = File(p.join(
@@ -437,6 +454,7 @@ class CloudBuildProvider implements BuildProvider {
       final storedArtifact = await artifactManager!.storeArtifact(
         projectId: projectId,
         sourceApkPath: tempApk.path,
+        customFileName: customFileName,
       );
 
       // 7. Double check final stored file
@@ -460,3 +478,4 @@ class CloudBuildProvider implements BuildProvider {
     _isCancelled = true;
   }
 }
+

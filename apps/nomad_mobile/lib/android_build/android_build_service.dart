@@ -1,3 +1,4 @@
+﻿import 'app_identity_settings.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -75,7 +76,7 @@ class AndroidBuildService {
   }
 
   /// Executes a debug build for [projectId] and returns the result.
-  Future<BuildResult> build(EntityId projectId) async {
+  Future<BuildResult> build(EntityId projectId, {AppIdentitySettings? identitySettings}) async {
     final stopwatch = Stopwatch()..start();
     String? tempDirPath;
     _isCancelled = false;
@@ -95,6 +96,20 @@ class AndroidBuildService {
 
       // 1. Materialize project files from SQLite to disk.
       tempDirPath = await materializer.materialize(projectId);
+
+      // Patch AndroidManifest.xml with AppIdentitySettings if provided
+      if (identitySettings != null) {
+        final manifestFile = File(p.join(tempDirPath, 'app', 'src', 'main', 'AndroidManifest.xml'));
+        if (await manifestFile.exists()) {
+          final raw = await manifestFile.readAsString();
+          final label = identitySettings.escapedXmlDisplayName;
+          final patched = raw.replaceAllMapped(
+            RegExp(r'(<application[^>]*?android:label=")[^"]*(")', caseSensitive: false),
+            (match) => '${match.group(1)}$label${match.group(2)}',
+          );
+          await manifestFile.writeAsString(patched);
+        }
+      }
 
       if (_isCancelled) {
         return BuildResult(
@@ -228,6 +243,7 @@ class AndroidBuildService {
       final storedArtifact = await artifactManager.storeArtifact(
         projectId: projectId,
         sourceApkPath: apkPath,
+        customFileName: identitySettings?.apkFileName,
       );
 
       return BuildResult(

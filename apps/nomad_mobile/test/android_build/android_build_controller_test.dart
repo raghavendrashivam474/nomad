@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'package:nomad_mobile/android_build/app_identity_settings.dart';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:nomad_mobile/android_build/android_build_controller.dart';
@@ -50,7 +51,7 @@ class FakeAndroidBuildService extends AndroidBuildService {
   });
 
   @override
-  Future<BuildResult> build(EntityId projectId, {Duration? timeout}) async {
+  Future<BuildResult> build(EntityId projectId, {AppIdentitySettings? identitySettings, Duration? timeout}) async {
     return onBuild(projectId);
   }
 }
@@ -143,3 +144,4 @@ void main() {
     await f1;
   });
 }
+

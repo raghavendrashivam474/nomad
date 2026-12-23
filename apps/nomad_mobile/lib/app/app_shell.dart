@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../data/repositories/build_settings_repository.dart';
 import 'package:nomad_core/nomad_core.dart';
 import '../activity/activity_controller.dart';
 import '../android_build/adb_service.dart';
@@ -55,6 +56,7 @@ class _AppShellState extends State<AppShell> {
   late final TerminalController _terminalController;
   AndroidBuildController? _buildController;
   final AdbService _adbService = AdbService();
+  final BuildSettingsRepository _buildSettingsRepository = BuildSettingsRepository();
 
   @override
   void initState() {
@@ -208,7 +210,14 @@ class _AppShellState extends State<AppShell> {
   Future<void> _triggerAndroidBuild() async {
     if (_selectedProject == null || _buildController == null) return;
     try {
-      final res = await _buildController!.startBuild(_selectedProject!.id);
+      final identity = await _buildSettingsRepository.getIdentitySettings(
+        _selectedProject!.id,
+        defaultProjectName: _selectedProject!.name,
+      );
+      final res = await _buildController!.startBuild(
+        _selectedProject!.id,
+        identitySettings: identity,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -241,6 +250,9 @@ class _AppShellState extends State<AppShell> {
       context,
       buildController: _buildController!,
       adbService: _adbService,
+      projectId: _selectedProject?.id,
+      projectName: _selectedProject?.name,
+      settingsRepository: _buildSettingsRepository,
     );
   }
 
@@ -860,6 +872,7 @@ class _TabletLayout extends StatelessWidget {
     );
   }
 }
+
 
 
 

@@ -1,4 +1,5 @@
-﻿import 'package:nomad_core/nomad_core.dart';
+﻿import '../app_identity_settings.dart';
+import 'package:nomad_core/nomad_core.dart';
 import '../build_result.dart';
 
 /// Distinct backend execution models for Android builds.
@@ -41,6 +42,7 @@ class BuildRequest {
   final Duration timeout;
   final Map<String, String> environmentOverrides;
   final BuildProviderType? targetProviderType;
+  final AppIdentitySettings? identitySettings;
 
   const BuildRequest({
     required this.projectId,
@@ -48,6 +50,7 @@ class BuildRequest {
     this.timeout = const Duration(minutes: 5),
     this.environmentOverrides = const {},
     this.targetProviderType,
+    this.identitySettings,
   });
 }
 
@@ -87,3 +90,4 @@ abstract class BuildProvider {
   /// Cancels an in-progress build execution.
   void cancel();
 }
+

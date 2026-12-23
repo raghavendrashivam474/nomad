@@ -1,4 +1,5 @@
-﻿import 'package:flutter/foundation.dart';
+﻿import 'app_identity_settings.dart';
+import 'package:flutter/foundation.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'artifact_manager.dart';
 import 'android_build_service.dart';
@@ -69,6 +70,7 @@ class AndroidBuildController extends ChangeNotifier {
   Future<BuildResult> startBuild(
     EntityId projectId, {
     BuildProviderType? targetProviderType,
+    AppIdentitySettings? identitySettings,
   }) async {
     if (isBusy) {
       throw StateError('A build is already in progress');
@@ -90,6 +92,7 @@ class AndroidBuildController extends ChangeNotifier {
       final result = await provider.build(BuildRequest(
         projectId: projectId,
         targetProviderType: targetProviderType,
+        identitySettings: identitySettings,
       ));
       _lastResult = result;
 
@@ -174,3 +177,4 @@ class AndroidBuildController extends ChangeNotifier {
     }
   }
 }
+

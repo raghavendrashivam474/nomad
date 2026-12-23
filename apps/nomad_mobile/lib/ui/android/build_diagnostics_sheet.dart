@@ -1,28 +1,41 @@
 ﻿import 'package:flutter/material.dart';
+import 'package:nomad_core/nomad_core.dart';
+import 'app_identity_section.dart';
 import 'build_history_sheet.dart';
 import '../../android_build/adb_service.dart';
 import '../../android_build/android_build_controller.dart';
+import '../../android_build/app_identity_settings.dart';
 import '../../android_build/build_result.dart';
 import '../../android_build/build_error_classifier.dart';
 import '../../android_build/providers/cloud_build_api_client.dart';
 import '../../branding/nomad_brand.dart';
+import '../../data/repositories/build_settings_repository.dart';
 
 class BuildDiagnosticsSheet extends StatefulWidget {
   final AndroidBuildController buildController;
   final AdbService? adbService;
   final List<AdbDevice>? initialDevices;
+  final EntityId? projectId;
+  final String? projectName;
+  final BuildSettingsRepository? settingsRepository;
 
   const BuildDiagnosticsSheet({
     super.key,
     required this.buildController,
     this.adbService,
     this.initialDevices,
+    this.projectId,
+    this.projectName,
+    this.settingsRepository,
   });
 
   static Future<void> show(
     BuildContext context, {
     required AndroidBuildController buildController,
     AdbService? adbService,
+    EntityId? projectId,
+    String? projectName,
+    BuildSettingsRepository? settingsRepository,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -36,6 +49,9 @@ class BuildDiagnosticsSheet extends StatefulWidget {
         child: BuildDiagnosticsSheet(
           buildController: buildController,
           adbService: adbService,
+          projectId: projectId,
+          projectName: projectName,
+          settingsRepository: settingsRepository,
         ),
       ),
     );
@@ -46,6 +62,8 @@ class BuildDiagnosticsSheet extends StatefulWidget {
 }
 
 class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
+  AppIdentitySettings? _identitySettings;
+  late final BuildSettingsRepository _settingsRepository;
   late final AdbService _adbService;
   List<AdbDevice> _devices = [];
   bool _isLoadingDevices = false;
@@ -58,6 +76,14 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
   @override
   void initState() {
     super.initState();
+    _settingsRepository = widget.settingsRepository ?? BuildSettingsRepository();
+    if (widget.projectId != null && widget.projectName != null) {
+      _settingsRepository
+          .getIdentitySettings(widget.projectId!, defaultProjectName: widget.projectName!)
+          .then((s) {
+        if (mounted) setState(() => _identitySettings = s);
+      });
+    }
     _adbService = widget.adbService ?? AdbService();
     _endpointController = TextEditingController(text: CloudBuildConfig.defaultEndpoint.toString());
     _tokenController = TextEditingController(text: CloudBuildConfig.authToken ?? '');
@@ -228,7 +254,15 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildCloudEndpointSection(theme),
+                    if (_identitySettings != null) ...[
+                        AppIdentitySection(
+                          initialSettings: _identitySettings!,
+                          settingsRepository: _settingsRepository,
+                          onChanged: (updated) => _identitySettings = updated,
+                        ),
+                        const SizedBox(height: NomadBrand.space12),
+                      ],
+                      _buildCloudEndpointSection(theme),
                     const SizedBox(height: NomadBrand.space12),
                     if (!isSuccess && classified != null && classified.kind != BuildErrorKind.unknown) ...[
                       Container(
@@ -486,4 +520,6 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
     );
   }
 }
+
+
 

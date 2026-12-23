@@ -1,4 +1,5 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'package:nomad_mobile/android_build/app_identity_settings.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:nomad_mobile/android_build/adb_service.dart';
@@ -49,7 +50,7 @@ class FakeSuccessBuildService extends AndroidBuildService {
   });
 
   @override
-  Future<BuildResult> build(EntityId projectId, {Duration? timeout}) async {
+  Future<BuildResult> build(EntityId projectId, {AppIdentitySettings? identitySettings, Duration? timeout}) async {
     return const BuildResult(
       status: BuildStatus.success,
       apkPath: '/dummy/app-debug.apk',
@@ -113,3 +114,4 @@ void main() {
     expect(find.text('Gradle BUILD SUCCESSFUL'), findsOneWidget);
   });
 }
+

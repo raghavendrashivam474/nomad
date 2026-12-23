@@ -28,7 +28,7 @@ class LocalHostBuildProvider implements BuildProvider {
 
   @override
   Future<BuildResult> build(BuildRequest request) async {
-    return buildService.build(request.projectId);
+    return buildService.build(request.projectId, identitySettings: request.identitySettings);
   }
 
   @override
@@ -36,3 +36,4 @@ class LocalHostBuildProvider implements BuildProvider {
     buildService.cancel();
   }
 }
+
