@@ -3,6 +3,7 @@ import 'android_template.dart';
 import 'android_template_config.dart';
 import 'starters/memo_starter.dart';
 import 'starters/penny_starter.dart';
+import 'starters/progress_starter.dart';
 
 /// Dispatches Android project generation based on the selected starter
 /// template.
@@ -62,7 +63,7 @@ class AndroidTemplateGenerator {
         return _generateStarterProject(
           packageName: _packageNames[AndroidStarterTemplate.progress]!,
           projectName: projectName,
-          kotlinFiles: _progressPlaceholderFiles(),
+          kotlinFiles: ProgressStarter.kotlinFiles,
         );
 
       case AndroidStarterTemplate.goodHours:
@@ -163,4 +164,5 @@ class MainActivity : ComponentActivity() {
 }
 ''';
 }
+
 
