@@ -1,15 +1,18 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
+
 import '../branding/nomad_brand.dart';
 import '../data/templates/web_template.dart';
-import '../data/templates/android_template_config.dart';
+import '../data/templates/android_starter_template.dart';
+import '../data/templates/android_template_generator.dart';
 
+/// Displays the list of user projects and the "Create Project" dialog.
 class ProjectsView extends StatefulWidget {
   final ProjectRepository repository;
   final WorkspaceRepository? workspaceRepository;
   final FileContentRepository? contentRepository;
-  final ValueChanged<Project>? onProjectSelected;
+  final void Function(Project)? onProjectSelected;
 
   const ProjectsView({
     super.key,
@@ -34,6 +37,7 @@ class _ProjectsViewState extends State<ProjectsView> {
   }
 
   Future<void> _loadProjects() async {
+    setState(() => _isLoading = true);
     final projects = await widget.repository.getAllProjects();
     if (mounted) {
       setState(() {
@@ -43,13 +47,11 @@ class _ProjectsViewState extends State<ProjectsView> {
     }
   }
 
-  /// Materialises a new project and, for Web projects, its starter
-  /// HTML/CSS/JS workspace files.
-  ///
-  /// If any step fails after the project row is written, the partially
-  /// created project, workspace nodes and file contents are removed so the
-  /// user is never left with a half-created project.
-  Future<void> _createProject(String name, ProjectType type) async {
+  Future<void> _createProject(
+    String name,
+    ProjectType type, {
+    AndroidStarterTemplate? androidTemplate,
+  }) async {
     final now = DateTime.now();
     final projectId = EntityId(const Uuid().v4());
     final newProject = Project(
@@ -77,6 +79,7 @@ class _ProjectsViewState extends State<ProjectsView> {
           final node = FileNode(
             id: EntityId(const Uuid().v4()),
             projectId: projectId,
+            parentId: null,
             name: entry.key,
             type: FileNodeType.file,
             createdAt: now,
@@ -88,7 +91,14 @@ class _ProjectsViewState extends State<ProjectsView> {
       }
 
       if (type == ProjectType.android && workspace != null && contents != null) {
-        await _createAndroidProjectFiles(projectId, name, workspace, contents, now);
+        await _createAndroidProjectFiles(
+          projectId,
+          name,
+          workspace,
+          contents,
+          now,
+          template: androidTemplate ?? AndroidStarterTemplate.counter,
+        );
       }
     } catch (e) {
       // Partial failure: roll back everything we may have written.
@@ -99,7 +109,6 @@ class _ProjectsViewState extends State<ProjectsView> {
       } catch (_) {
         // Surface the original failure, not the cleanup failure.
       }
-
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -111,10 +120,8 @@ class _ProjectsViewState extends State<ProjectsView> {
       }
       return;
     }
-
     await _loadProjects();
   }
-
 
   /// Creates the folder tree and file nodes for an Android project.
   ///
@@ -126,15 +133,13 @@ class _ProjectsViewState extends State<ProjectsView> {
     String projectName,
     WorkspaceRepository workspace,
     FileContentRepository contents,
-    DateTime now,
-  ) async {
-    // Generate customizable Android starter with interactive Compose counter
-    final templateConfig = AndroidTemplateConfig(
-      appName: projectName,
-      greetingText: projectName,
-      includeCounterComponent: true,
+    DateTime now, {
+    AndroidStarterTemplate template = AndroidStarterTemplate.counter,
+  }) async {
+    final files = AndroidTemplateGenerator.generate(
+      template: template,
+      projectName: projectName,
     );
-    final files = templateConfig.generateFiles();
 
     // Collect all unique directory paths from the generated template.
     final dirPaths = <String>{};
@@ -144,6 +149,7 @@ class _ProjectsViewState extends State<ProjectsView> {
         dirPaths.add(parts.sublist(0, i).join("/"));
       }
     }
+
     // Sort by depth so parents are created before children.
     final sortedDirs = dirPaths.toList()
       ..sort((a, b) => a.split("/").length.compareTo(b.split("/").length));
@@ -176,7 +182,6 @@ class _ProjectsViewState extends State<ProjectsView> {
       final parentPath =
           parts.length > 1 ? parts.sublist(0, parts.length - 1).join("/") : null;
       final parentId = parentPath != null ? dirNodeIds[parentPath] : null;
-
       final node = FileNode(
         id: EntityId(const Uuid().v4()),
         projectId: projectId,
@@ -194,6 +199,7 @@ class _ProjectsViewState extends State<ProjectsView> {
   Future<void> _createProjectDialog() async {
     final nameController = TextEditingController();
     var selectedType = ProjectType.web;
+    var selectedTemplate = AndroidStarterTemplate.counter;
     var confirmed = false;
 
     await showDialog<void>(
@@ -244,10 +250,39 @@ class _ProjectsViewState extends State<ProjectsView> {
                         }).toList(),
                         onChanged: (val) {
                           if (val != null) {
-                            setDialogState(() => selectedType = val);
+                            setDialogState(() {
+                              selectedType = val;
+                              if (val == ProjectType.web) {
+                                selectedTemplate = AndroidStarterTemplate.counter;
+                              }
+                            });
                           }
                         },
                       ),
+                      if (selectedType == ProjectType.android) ...[
+                        const SizedBox(height: NomadBrand.space16),
+                        DropdownButtonFormField<AndroidStarterTemplate>(
+                          key: const Key('android_template_selector'),
+                          // ignore: deprecated_member_use
+                          value: selectedTemplate,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Starting Template',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: AndroidStarterTemplate.values.map((t) {
+                            return DropdownMenuItem(
+                              value: t,
+                              child: Text(t.displayName),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setDialogState(() => selectedTemplate = val);
+                            }
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -272,9 +307,14 @@ class _ProjectsViewState extends State<ProjectsView> {
         );
       },
     );
-
     if (!confirmed) return;
-    await _createProject(nameController.text.trim(), selectedType);
+    await _createProject(
+      nameController.text.trim(),
+      selectedType,
+      androidTemplate: selectedType == ProjectType.android
+          ? selectedTemplate
+          : null,
+    );
   }
 
   Future<void> _deleteProject(EntityId id) async {
@@ -375,5 +415,4 @@ class _ProjectsViewState extends State<ProjectsView> {
     );
   }
 }
-
 
