@@ -1,4 +1,5 @@
 ﻿import 'dart:io';
+
 import 'package:nomad_core/nomad_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -31,7 +32,6 @@ class ApkArtifact {
 /// Manages build artifact persistence, indexing, and cleanup outside the SQLite workspace.
 class ArtifactManager {
   static Directory? _productionBaseDirectory;
-
   final Directory baseDirectory;
   final int maxRetainedPerProject;
 
@@ -82,22 +82,59 @@ class ArtifactManager {
 
   /// Copies an APK produced by Gradle into the project's artifact directory,
   /// prunes older builds beyond [maxRetainedPerProject], and returns the new [ApkArtifact].
+  ///
+  /// If [customFileName] is provided:
+  /// - Must end with `.apk`.
+  /// - Must not contain path separators (`/`, `\`) or traversal elements (`..`).
+  /// - If an existing artifact with this name exists, it is renamed with a timestamp
+  ///   suffix to preserve build history before storing the new file.
   Future<ApkArtifact> storeArtifact({
     required EntityId projectId,
     required String sourceApkPath,
+    String? customFileName,
   }) async {
     final sourceFile = File(sourceApkPath);
     if (!await sourceFile.exists()) {
       throw FileSystemException('Source APK not found', sourceApkPath);
     }
-
     final projectDir = getProjectDir(projectId);
     await projectDir.create(recursive: true);
 
-    final timestamp = DateTime.now().microsecondsSinceEpoch;
-    final destFileName = 'app-debug-$timestamp.apk';
-    final destPath = p.join(projectDir.path, destFileName);
+    String destFileName;
+    if (customFileName != null && customFileName.trim().isNotEmpty) {
+      final trimmed = customFileName.trim();
+      if (trimmed.contains('/') ||
+          trimmed.contains(r'\') ||
+          trimmed.contains('..') ||
+          p.basename(trimmed) != trimmed) {
+        throw ArgumentError('Illegal path characters in customFileName: $customFileName');
+      }
+      if (!trimmed.toLowerCase().endsWith('.apk')) {
+        throw ArgumentError('customFileName must end with .apk');
+      }
 
+      // If an artifact with this exact name already exists, archive it with its modification timestamp
+      final targetFile = File(p.join(projectDir.path, trimmed));
+      if (await targetFile.exists()) {
+        final stat = await targetFile.stat();
+        final archiveTimestamp = stat.modified.microsecondsSinceEpoch;
+        final baseName = trimmed.substring(0, trimmed.length - 4);
+        final archiveName = '$baseName-$archiveTimestamp.apk';
+        final archiveFile = File(p.join(projectDir.path, archiveName));
+        if (!await archiveFile.exists()) {
+          await targetFile.rename(archiveFile.path);
+        } else {
+          await targetFile.delete();
+        }
+      }
+
+      destFileName = trimmed;
+    } else {
+      final timestamp = DateTime.now().microsecondsSinceEpoch;
+      destFileName = 'app-debug-$timestamp.apk';
+    }
+
+    final destPath = p.join(projectDir.path, destFileName);
     await sourceFile.copy(destPath);
     final stat = await File(destPath).stat();
 
@@ -136,6 +173,7 @@ class ArtifactManager {
       if (comp != 0) return comp;
       return b.filePath.compareTo(a.filePath);
     });
+
     return artifacts;
   }
 
