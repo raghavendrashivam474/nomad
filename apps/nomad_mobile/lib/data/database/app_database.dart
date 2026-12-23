@@ -1,9 +1,9 @@
-import 'package:path/path.dart';
+﻿import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
 class AppDatabase {
   static const String _databaseName = 'nomad.db';
-  static const int _databaseVersion = 2;
+  static const int _databaseVersion = 3;
 
   // Projects table
   static const String tableProjects = 'projects';
@@ -17,6 +17,18 @@ class AppDatabase {
   static const String tableFileNodes = 'file_nodes';
   static const String columnProjectId = 'project_id';
   static const String columnParentId = 'parent_id';
+
+  // App identity settings table (AL-13)
+  static const String tableAppIdentitySettings = 'app_identity_settings';
+  static const String columnIdentityProjectId = 'project_id';
+  static const String columnDisplayName = 'display_name';
+  static const String columnApkFileName = 'apk_file_name';
+  static const String columnIsSynced = 'is_synced';
+
+  // Build environment settings table (AL-13)
+  static const String tableBuildEnvironmentSettings = 'build_environment_settings';
+  static const String columnEnvKey = 'key';
+  static const String columnEnvValue = 'value';
 
   static Database? _database;
 
@@ -40,6 +52,10 @@ class AppDatabase {
         if (oldVersion < 2) {
           await _createFileNodesTable(db);
         }
+        if (oldVersion < 3) {
+          await _createAppIdentitySettingsTable(db);
+          await _createBuildEnvironmentSettingsTable(db);
+        }
       },
     );
   }
@@ -55,6 +71,8 @@ class AppDatabase {
       )
     ''');
     await _createFileNodesTable(db);
+    await _createAppIdentitySettingsTable(db);
+    await _createBuildEnvironmentSettingsTable(db);
   }
 
   static Future<void> _createFileNodesTable(Database db) async {
@@ -69,5 +87,33 @@ class AppDatabase {
         $columnUpdatedAt TEXT NOT NULL
       )
     ''');
+  }
+
+  static Future<void> _createAppIdentitySettingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableAppIdentitySettings (
+        $columnIdentityProjectId TEXT PRIMARY KEY,
+        $columnDisplayName TEXT NOT NULL,
+        $columnApkFileName TEXT NOT NULL,
+        $columnIsSynced INTEGER NOT NULL DEFAULT 1
+      )
+    ''');
+  }
+
+  static Future<void> _createBuildEnvironmentSettingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableBuildEnvironmentSettings (
+        $columnEnvKey TEXT PRIMARY KEY,
+        $columnEnvValue TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Closes and resets singleton instance (primarily for tests).
+  static Future<void> resetForTesting() async {
+    if (_database != null) {
+      await _database!.close();
+      _database = null;
+    }
   }
 }
