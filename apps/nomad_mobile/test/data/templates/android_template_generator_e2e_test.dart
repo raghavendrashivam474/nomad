@@ -1,6 +1,5 @@
 ﻿import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_mobile/data/templates/android_starter_template.dart';
-import 'package:nomad_mobile/data/templates/android_template.dart';
 import 'package:nomad_mobile/data/templates/android_template_config.dart';
 import 'package:nomad_mobile/data/templates/android_template_generator.dart';
 import 'package:nomad_mobile/data/templates/web_template.dart';
@@ -8,11 +7,10 @@ import 'package:nomad_mobile/data/templates/web_template.dart';
 void main() {
   group('AL-12 Comprehensive Template Integration', () {
     test('WebTemplate generation remains intact and untouched', () {
-      final webFiles = WebTemplate.files;
-      expect(webFiles.containsKey('index.html'), isTrue);
-      expect(webFiles.containsKey('style.css'), isTrue);
-      expect(webFiles.containsKey('script.js'), isTrue);
-      expect(webFiles['index.html'], contains('<!DOCTYPE html>'));
+      expect(WebTemplate.indexHtml, contains('<!DOCTYPE html>'));
+      expect(WebTemplate.indexHtml, contains('Welcome to Nomad'));
+      expect(WebTemplate.styleCss, contains('background-color: #0f172a'));
+      expect(WebTemplate.scriptJs, contains('Nomad Web Lab is running!'));
     });
 
     test('Counter starter output is byte-identical to AL-11 AndroidTemplateConfig', () {
@@ -21,7 +19,7 @@ void main() {
         projectName: 'Nomad Lab',
       );
 
-      final baselineFiles = AndroidTemplateConfig(
+      final baselineFiles = const AndroidTemplateConfig(
         appName: 'Nomad Lab',
         greetingText: 'Nomad Lab',
         includeCounterComponent: true,
