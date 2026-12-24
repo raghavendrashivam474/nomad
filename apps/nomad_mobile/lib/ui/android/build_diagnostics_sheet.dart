@@ -1,11 +1,14 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'app_identity_section.dart';
+import 'build_environment_selector.dart';
 import 'build_history_sheet.dart';
 import '../../android_build/adb_service.dart';
 import '../../android_build/android_build_controller.dart';
 import '../../android_build/app_identity_settings.dart';
 import '../../android_build/build_result.dart';
+import '../../android_build/providers/build_provider.dart';
+import '../../android_build/providers/build_orchestrator.dart';
 import '../../android_build/build_error_classifier.dart';
 import '../../android_build/providers/cloud_build_api_client.dart';
 import '../../branding/nomad_brand.dart';
@@ -256,12 +259,42 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
                   children: [
                     if (_identitySettings != null) ...[
                         AppIdentitySection(
-                          initialSettings: _identitySettings!,
-                          settingsRepository: _settingsRepository,
-                          onChanged: (updated) => _identitySettings = updated,
-                        ),
-                        const SizedBox(height: NomadBrand.space12),
-                      ],
+                        initialSettings: _identitySettings!,
+                        settingsRepository: _settingsRepository,
+                        onChanged: (updated) => _identitySettings = updated,
+                      ),
+                      const SizedBox(height: NomadBrand.space12),
+                    ],
+                    BuildEnvironmentSelector(
+                      repository: _settingsRepository,
+                      probe: (type) async {
+                        try {
+                          final orchestrator = widget.buildController.provider;
+                          if (orchestrator is BuildOrchestrator) {
+                            for (final p in orchestrator.providers) {
+                              final caps = await p.getCapabilities();
+                              if (caps.providerType == type) return caps;
+                            }
+                          }
+                          final current = await widget.buildController.provider.getCapabilities();
+                          if (current.providerType == type) return current;
+                        } catch (e) {
+                          return BuildCapabilities(
+                            providerType: type,
+                            providerName: BuildEnvironmentSelector.labelFor(type),
+                            isAvailable: false,
+                            unavailableReason: e.toString(),
+                          );
+                        }
+                        return BuildCapabilities(
+                          providerType: type,
+                          providerName: BuildEnvironmentSelector.labelFor(type),
+                          isAvailable: type == BuildProviderType.remoteRunner || type == BuildProviderType.hostLocal,
+                          unavailableReason: type == BuildProviderType.onDeviceCompanion ? 'Companion agent offline' : null,
+                        );
+                      },
+                    ),
+                    const SizedBox(height: NomadBrand.space12),
                       _buildCloudEndpointSection(theme),
                     const SizedBox(height: NomadBrand.space12),
                     if (!isSuccess && classified != null && classified.kind != BuildErrorKind.unknown) ...[

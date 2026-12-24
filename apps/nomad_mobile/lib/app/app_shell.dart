@@ -214,8 +214,10 @@ class _AppShellState extends State<AppShell> {
         _selectedProject!.id,
         defaultProjectName: _selectedProject!.name,
       );
+      final targetEnv = await _buildSettingsRepository.getSelectedEnvironment();
       final res = await _buildController!.startBuild(
         _selectedProject!.id,
+        targetProviderType: targetEnv,
         identitySettings: identity,
       );
       if (mounted) {
