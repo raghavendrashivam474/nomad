@@ -184,3 +184,11 @@ It is linked via foreign key (`DEF_ID`) to [`AL13_DEFECT_REGISTER.md`](./AL13_DE
      * *Why it works:* Correctly verifies modern AGP 8 DSL configuration and ensures all 5 templates maintain strictly isolated unique application IDs.
 * **Architectural Rationale:** Conforms test verifications to modern Android build conventions without polluting starter template manifests with deprecated attributes.
 * **Verification:** `test/data/templates/al13_starter_template_compatibility_test.dart` verified all 5 starter templates produce unique application IDs.
+
+---
+
+### [DEF-AL13-009] Availability Probe Could Report False Availability
+* **Foreign Key (`DEF_ID`):** `DEF-AL13-009`
+* **Symptom (found by code review):** Cloud and Workstation defaulted to available when no provider matched; one throwing provider aborted the whole probe.
+* **Attempt 1 (Failed):** Sequential probe with a hardcoded availability fallback.
+* **Attempt 2 (Applied):** Independent probes with timeouts; no match means unavailable.

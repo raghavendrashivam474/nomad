@@ -17,6 +17,7 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 | `DEF-AL13-006` | BuildOrchestrator (Provider Probing) | Moderate | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-006-premature-abort-in-buildorchestrator-when-preceding-provider-probe-throws) |
 | `DEF-AL13-007` | BuildDiagnosticsSheet (Compilation) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-007-missing-provider-contract-imports-in-builddiagnosticssheet) |
 | `DEF-AL13-008` | Template Compatibility Test | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-008-starter-template-test-assumed-legacy-manifest-package-attribute) |
+| `DEF-AL13-009` | BuildDiagnosticsSheet (Availability Probe) | Major | Fix applied | See RCA Ledger |
 
 ---
 
@@ -92,3 +93,20 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 * **Resolution:** Updated the test assertion to extract `applicationId` and `namespace` directly from `app/build.gradle.kts`, verifying distinct application IDs across all 5 starter templates (`com.nomad.lab`, `com.nomad.memo`, `com.nomad.penny`, `com.nomad.progress`, `com.nomad.goodhours`).
 * **RCA & Attempts:** See [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-008-starter-template-test-assumed-legacy-manifest-package-attribute).
 * **Verification:** `test/data/templates/al13_starter_template_compatibility_test.dart` passes all 6 tests.
+
+---
+
+### `DEF-AL13-007`: Missing provider contract imports in BuildDiagnosticsSheet
+* **Component:** `apps/nomad_mobile/lib/ui/android/build_diagnostics_sheet.dart`
+* **Severity:** Minor
+* **Status:** Resolved
+* **Resolution:** Added imports for `build_provider.dart` and `build_orchestrator.dart`.
+* **RCA & Attempts:** See `AL13_INCIDENT_RCA_LEDGER.md`, `DEF-AL13-007`.
+
+---
+
+### `DEF-AL13-009`: Availability probe could report false availability
+* **Component:** `apps/nomad_mobile/lib/ui/android/build_diagnostics_sheet.dart`
+* **Severity:** Major
+* **Status:** Fix applied; dedicated test pending
+* **Resolution:** Report unavailable unless a matching provider answers; probe providers independently with a timeout.
