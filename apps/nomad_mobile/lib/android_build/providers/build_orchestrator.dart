@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 import 'package:nomad_core/nomad_core.dart';
 import '../build_result.dart';
@@ -83,24 +83,27 @@ class BuildOrchestrator implements BuildProvider {
   /// and returns the first available one without silent cross-provider fallback.
   Future<BuildProvider> selectOptimalProvider([BuildProviderType? targetType]) async {
     final probed = <BuildCapabilities>[];
+    String? matchedUnavailableReason;
+
     for (final provider in providers) {
       try {
         final caps = await provider.getCapabilities().timeout(const Duration(seconds: 3));
         probed.add(caps);
 
-        if (targetType != null && caps.providerType != targetType) {
+        if (targetType != null) {
+          if (caps.providerType == targetType) {
+            if (caps.isAvailable) {
+              return provider;
+            } else {
+              matchedUnavailableReason = caps.unavailableReason;
+              break;
+            }
+          }
           continue;
         }
 
         if (caps.isAvailable) {
           return provider;
-        } else if (targetType != null && caps.providerType == targetType) {
-          // Explicit target requested but is unavailable -> do NOT fall back silently
-          return UnavailableFallbackProvider(
-            probedCapabilities: probed,
-            explicitTarget: targetType,
-            targetUnavailableReason: caps.unavailableReason,
-          );
         }
       } catch (e) {
         final errCaps = BuildCapabilities(
@@ -110,19 +113,14 @@ class BuildOrchestrator implements BuildProvider {
           unavailableReason: 'Capability check timed out or failed: $e',
         );
         probed.add(errCaps);
-
-        if (targetType != null) {
-          return UnavailableFallbackProvider(
-            probedCapabilities: probed,
-            explicitTarget: targetType,
-            targetUnavailableReason: 'Failed to connect to $targetType: $e',
-          );
-        }
       }
     }
+
     return UnavailableFallbackProvider(
       probedCapabilities: probed,
       explicitTarget: targetType,
+      targetUnavailableReason: matchedUnavailableReason ??
+          (targetType != null ? 'Target provider ${targetType.name} not available or unreachable.' : null),
     );
   }
 
@@ -166,4 +164,3 @@ class BuildOrchestrator implements BuildProvider {
     _activeProvider?.cancel();
   }
 }
-

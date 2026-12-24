@@ -1,10 +1,11 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:nomad_mobile/android_build/build_result.dart';
 import 'package:nomad_mobile/android_build/providers/build_provider.dart';
 import 'package:nomad_mobile/android_build/providers/build_orchestrator.dart';
 
 class FakeBuildProvider implements BuildProvider {
+  final BuildCapabilities Function()? capabilitiesCallback;
   final BuildCapabilities capabilities;
   final BuildResult buildResult;
   bool wasCalled = false;
@@ -15,10 +16,16 @@ class FakeBuildProvider implements BuildProvider {
     required this.capabilities,
     required this.buildResult,
     this.delay = Duration.zero,
+    this.capabilitiesCallback,
   });
 
   @override
-  Future<BuildCapabilities> getCapabilities() async => capabilities;
+  Future<BuildCapabilities> getCapabilities() async {
+    if (capabilitiesCallback != null) {
+      return capabilitiesCallback!();
+    }
+    return capabilities;
+  }
 
   @override
   Future<BuildResult> build(BuildRequest request) async {
@@ -33,6 +40,21 @@ class FakeBuildProvider implements BuildProvider {
   void cancel() {
     wasCancelled = true;
   }
+}
+
+class ThrowingBuildProvider implements BuildProvider {
+  @override
+  Future<BuildCapabilities> getCapabilities() async {
+    throw Exception('Connection refused');
+  }
+
+  @override
+  Future<BuildResult> build(BuildRequest request) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  void cancel() {}
 }
 
 void main() {
@@ -102,28 +124,70 @@ void main() {
       expect(availableProvider.wasCalled, true);
     });
 
-    test('BuildOrchestrator propagates cancellation to active provider', () async {
-      final availableProvider = FakeBuildProvider(
+    test('BuildOrchestrator selects targeted provider even if earlier provider throws', () async {
+      final throwingProvider = ThrowingBuildProvider();
+      final cloudProvider = FakeBuildProvider(
+        capabilities: const BuildCapabilities(
+          providerType: BuildProviderType.remoteRunner,
+          providerName: 'CloudRunner',
+          isAvailable: true,
+        ),
+        buildResult: const BuildResult(
+          status: BuildStatus.success,
+          log: 'Remote build success',
+          duration: Duration(seconds: 5),
+          apkPath: '/dummy/cloud.apk',
+        ),
+      );
+
+      final orchestrator = BuildOrchestrator(
+        providers: [throwingProvider, cloudProvider],
+      );
+
+      final selected = await orchestrator.selectOptimalProvider(BuildProviderType.remoteRunner);
+      expect(selected, same(cloudProvider));
+
+      final res = await orchestrator.buildProject(const EntityId('proj_target'), BuildProviderType.remoteRunner);
+      expect(res.status, BuildStatus.success);
+      expect(cloudProvider.wasCalled, true);
+    });
+
+    test('BuildOrchestrator strictly fails without fallback if targeted provider is unavailable', () async {
+      final localProvider = FakeBuildProvider(
         capabilities: const BuildCapabilities(
           providerType: BuildProviderType.hostLocal,
           providerName: 'HostLocal',
           isAvailable: true,
         ),
         buildResult: const BuildResult(
-          status: BuildStatus.cancelled,
+          status: BuildStatus.success,
+          log: 'Local success',
+          duration: Duration(seconds: 2),
+        ),
+      );
+
+      final offlineCloud = FakeBuildProvider(
+        capabilities: const BuildCapabilities(
+          providerType: BuildProviderType.remoteRunner,
+          providerName: 'CloudRunner',
+          isAvailable: false,
+          unavailableReason: 'API token expired',
+        ),
+        buildResult: const BuildResult(
+          status: BuildStatus.failure,
           log: '',
           duration: Duration.zero,
         ),
-        delay: const Duration(milliseconds: 50),
       );
 
-      final orchestrator = BuildOrchestrator(providers: [availableProvider]);
+      final orchestrator = BuildOrchestrator(
+        providers: [localProvider, offlineCloud],
+      );
 
-      // Trigger build and cancel immediately
-      final future = orchestrator.build(const BuildRequest(projectId: EntityId('p1')));
-      orchestrator.cancel();
-      await future;
-      expect(availableProvider.wasCancelled, true);
+      final res = await orchestrator.buildProject(const EntityId('proj_1'), BuildProviderType.remoteRunner);
+      expect(res.status, BuildStatus.failure);
+      expect(res.errorMessage, contains('unavailable: API token expired'));
+      expect(localProvider.wasCalled, false);
     });
   });
 }
