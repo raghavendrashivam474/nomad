@@ -268,29 +268,27 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
                     BuildEnvironmentSelector(
                       repository: _settingsRepository,
                       probe: (type) async {
-                        try {
-                          final orchestrator = widget.buildController.provider;
-                          if (orchestrator is BuildOrchestrator) {
-                            for (final p in orchestrator.providers) {
-                              final caps = await p.getCapabilities();
-                              if (caps.providerType == type) return caps;
+                        final provider = widget.buildController.provider;
+                        final candidates = provider is BuildOrchestrator
+                            ? provider.providers
+                            : [provider];
+                        final results = await Future.wait<BuildCapabilities?>(
+                          candidates.map((p) async {
+                            try {
+                              return await p.getCapabilities().timeout(const Duration(seconds: 3));
+                            } catch (_) {
+                              return null;
                             }
-                          }
-                          final current = await widget.buildController.provider.getCapabilities();
-                          if (current.providerType == type) return current;
-                        } catch (e) {
-                          return BuildCapabilities(
-                            providerType: type,
-                            providerName: BuildEnvironmentSelector.labelFor(type),
-                            isAvailable: false,
-                            unavailableReason: e.toString(),
-                          );
+                          }),
+                        );
+                        for (final caps in results) {
+                          if (caps != null && caps.providerType == type) return caps;
                         }
                         return BuildCapabilities(
                           providerType: type,
                           providerName: BuildEnvironmentSelector.labelFor(type),
-                          isAvailable: type == BuildProviderType.remoteRunner || type == BuildProviderType.hostLocal,
-                          unavailableReason: type == BuildProviderType.onDeviceCompanion ? 'Companion agent offline' : null,
+                          isAvailable: false,
+                          unavailableReason: 'No response from a provider for this environment',
                         );
                       },
                     ),
