@@ -9,6 +9,8 @@ import '../database/app_database.dart';
 class BuildSettingsRepository {
   final Future<Database> Function() _dbProvider;
   static const String _keySelectedEnvironment = 'selected_build_environment';
+  static const String _keyLocalServerUrl = 'local_build_server_url';
+  static const String _keyLocalServerTimeout = 'local_build_server_timeout';
 
   BuildSettingsRepository({Future<Database> Function()? dbProvider})
       : _dbProvider = dbProvider ?? (() => AppDatabase.database);
@@ -93,4 +95,72 @@ class BuildSettingsRepository {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
+
+  // ---- Local Build Server configuration (MS-AL13.1) ----
+
+  /// Retrieves the persisted local build server URL, or null if unconfigured.
+  Future<String?> getLocalServerUrl() async {
+    final db = await _dbProvider();
+    final rows = await db.query(
+      AppDatabase.tableBuildEnvironmentSettings,
+      where: 'key = ?',
+      whereArgs: [_keyLocalServerUrl],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first[AppDatabase.columnEnvValue] as String?;
+  }
+
+  /// Persists the local build server URL.
+  Future<void> saveLocalServerUrl(String url) async {
+    final db = await _dbProvider();
+    await db.insert(
+      AppDatabase.tableBuildEnvironmentSettings,
+      {
+        AppDatabase.columnEnvKey: _keyLocalServerUrl,
+        AppDatabase.columnEnvValue: url,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Retrieves the persisted local build server timeout in seconds.
+  Future<int> getLocalServerTimeout() async {
+    final db = await _dbProvider();
+    final rows = await db.query(
+      AppDatabase.tableBuildEnvironmentSettings,
+      where: 'key = ?',
+      whereArgs: [_keyLocalServerTimeout],
+      limit: 1,
+    );
+    if (rows.isEmpty) return 300;
+    final value = rows.first[AppDatabase.columnEnvValue] as String?;
+    return int.tryParse(value ?? '') ?? 300;
+  }
+
+  /// Persists the local build server timeout in seconds.
+  Future<void> saveLocalServerTimeout(int seconds) async {
+    final db = await _dbProvider();
+    await db.insert(
+      AppDatabase.tableBuildEnvironmentSettings,
+      {
+        AppDatabase.columnEnvKey: _keyLocalServerTimeout,
+        AppDatabase.columnEnvValue: seconds.toString(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Removes all local build server configuration from SQLite.
+  /// Note: the authentication token is stored separately in secure storage.
+  Future<void> clearLocalServerConfig() async {
+    final db = await _dbProvider();
+    await db.delete(
+      AppDatabase.tableBuildEnvironmentSettings,
+      where: 'key IN (?, ?)',
+      whereArgs: [_keyLocalServerUrl, _keyLocalServerTimeout],
+    );
+  }
+
 }
+
