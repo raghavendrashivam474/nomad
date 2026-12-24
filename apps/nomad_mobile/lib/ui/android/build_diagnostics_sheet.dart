@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'app_identity_section.dart';
 import 'build_environment_selector.dart';
@@ -12,6 +12,9 @@ import '../../android_build/providers/build_orchestrator.dart';
 import '../../android_build/build_error_classifier.dart';
 import '../../android_build/providers/cloud_build_api_client.dart';
 import '../../branding/nomad_brand.dart';
+import '../../android_build/providers/local_server_diagnostics_service.dart';
+import '../../data/repositories/local_server_secure_storage.dart';
+import '../../android_build/providers/local_build_server_provider.dart';
 import '../../data/repositories/build_settings_repository.dart';
 
 class BuildDiagnosticsSheet extends StatefulWidget {
@@ -66,6 +69,13 @@ class BuildDiagnosticsSheet extends StatefulWidget {
 
 class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
   AppIdentitySettings? _identitySettings;
+  late final TextEditingController _localUrlController;
+  late final TextEditingController _localTokenController;
+  late final LocalServerSecureStorage _localSecureStorage;
+  late final LocalServerDiagnosticsService _localDiagnosticsService;
+  LocalServerDiagnosticReport? _localDiagnosticReport;
+  bool _isRunningLocalDiagnostics = false;
+  String? _localSaveStatusMessage;
   late final BuildSettingsRepository _settingsRepository;
   late final AdbService _adbService;
   List<AdbDevice> _devices = [];
@@ -88,6 +98,11 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
       });
     }
     _adbService = widget.adbService ?? AdbService();
+    _localUrlController = TextEditingController();
+    _localTokenController = TextEditingController();
+    _localSecureStorage = LocalServerSecureStorage();
+    _localDiagnosticsService = LocalServerDiagnosticsService();
+    _loadLocalServerConfig();
     _endpointController = TextEditingController(text: CloudBuildConfig.defaultEndpoint.toString());
     _tokenController = TextEditingController(text: CloudBuildConfig.authToken ?? '');
     if (widget.initialDevices != null) {
@@ -100,6 +115,8 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
   @override
   void dispose() {
     _endpointController.dispose();
+    _localUrlController.dispose();
+    _localTokenController.dispose();
     super.dispose();
   }
 
@@ -166,6 +183,304 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
     }
   }
 
+
+  Future<void> _loadLocalServerConfig() async {
+    try {
+      final savedUrl = await _settingsRepository.getLocalServerUrl();
+      final savedToken = await _localSecureStorage.readToken();
+      if (mounted) {
+        setState(() {
+          if (savedUrl != null) _localUrlController.text = savedUrl;
+          if (savedToken != null) _localTokenController.text = savedToken;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _testLocalServerConnection() async {
+    final rawUrl = _localUrlController.text.trim();
+    final rawToken = _localTokenController.text.trim();
+
+    setState(() {
+      _isRunningLocalDiagnostics = true;
+      _localDiagnosticReport = null;
+      _localSaveStatusMessage = null;
+    });
+
+    try {
+      final report = await _localDiagnosticsService.runDiagnostics(
+        rawUrl: rawUrl,
+        rawToken: rawToken.isNotEmpty ? rawToken : null,
+      );
+
+      if (mounted) {
+        setState(() {
+          _localDiagnosticReport = report;
+          _isRunningLocalDiagnostics = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isRunningLocalDiagnostics = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveLocalServerConfig() async {
+    final rawUrl = _localUrlController.text.trim();
+    final rawToken = _localTokenController.text.trim();
+
+    if (rawUrl.isEmpty) {
+      setState(() => _localSaveStatusMessage = 'Error: Server URL cannot be empty.');
+      return;
+    }
+
+    try {
+      final uri = Uri.parse(rawUrl);
+      CloudBuildConfig.validateEndpointSecurity(uri);
+
+      await _settingsRepository.saveLocalServerUrl(rawUrl);
+      await _localSecureStorage.writeToken(rawToken);
+
+      // Refresh any active LocalBuildServerProvider in the tree
+      final provider = widget.buildController.provider;
+      if (provider is BuildOrchestrator) {
+        for (final p in provider.providers) {
+          if (p is LocalBuildServerProvider) {
+            p.refreshClient(uri, rawToken.isNotEmpty ? rawToken : null);
+          }
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _localSaveStatusMessage = 'Configuration saved securely!';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _localSaveStatusMessage = 'Save failed: $e';
+        });
+      }
+    }
+  }
+
+  Widget _buildLocalServerSection(ThemeData theme) {
+    final report = _localDiagnosticReport;
+
+    return Card(
+      elevation: 0,
+      color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(NomadBrand.radiusMedium),
+        side: BorderSide(color: theme.dividerColor.withAlpha(100)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(NomadBrand.space16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.computer, size: 20, color: theme.colorScheme.primary),
+                const SizedBox(width: NomadBrand.space8),
+                Text(
+                  'Local Windows Build Server',
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: NomadBrand.space4),
+            Text(
+              'Connect to Nomad Build Server on your Windows PC over local Wi-Fi.',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.hintColor),
+            ),
+            const SizedBox(height: NomadBrand.space12),
+            TextField(
+              controller: _localUrlController,
+              decoration: const InputDecoration(
+                labelText: 'Server Base URL',
+                hintText: 'http://192.168.1.105:8000',
+                border: OutlineInputBorder(),
+                isDense: true,
+                prefixIcon: Icon(Icons.link, size: 18),
+              ),
+              keyboardType: TextInputType.url,
+            ),
+            const SizedBox(height: NomadBrand.space8),
+            TextField(
+              controller: _localTokenController,
+              decoration: const InputDecoration(
+                labelText: 'Authentication Token (NOMAD_AUTH_TOKEN)',
+                hintText: 'Enter secret token from .env.local',
+                border: OutlineInputBorder(),
+                isDense: true,
+                prefixIcon: Icon(Icons.key, size: 18),
+              ),
+              obscureText: true,
+            ),
+            const SizedBox(height: NomadBrand.space12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: _isRunningLocalDiagnostics
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.network_check, size: 18),
+                    label: Text(_isRunningLocalDiagnostics ? 'Testing...' : 'Test Connection'),
+                    onPressed: _isRunningLocalDiagnostics ? null : _testLocalServerConnection,
+                  ),
+                ),
+                const SizedBox(width: NomadBrand.space8),
+                Expanded(
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.save, size: 18),
+                    label: const Text('Save Settings'),
+                    onPressed: _saveLocalServerConfig,
+                  ),
+                ),
+              ],
+            ),
+            if (_localSaveStatusMessage != null) ...[
+              const SizedBox(height: NomadBrand.space8),
+              Text(
+                _localSaveStatusMessage!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _localSaveStatusMessage!.startsWith('Error') || _localSaveStatusMessage!.startsWith('Save failed')
+                      ? theme.colorScheme.error
+                      : Colors.green,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (report != null) ...[
+              const Divider(height: 24),
+              Text(
+                'Connection Diagnostics',
+                style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: NomadBrand.space8),
+              _buildDiagnosticRow(theme, report.configCheck),
+              _buildDiagnosticRow(theme, report.networkCheck),
+              _buildDiagnosticRow(theme, report.healthCheck),
+              _buildDiagnosticRow(theme, report.authCheck),
+              _buildDiagnosticRow(theme, report.capabilityCheck),
+              const SizedBox(height: NomadBrand.space8),
+              Container(
+                padding: const EdgeInsets.all(NomadBrand.space8),
+                decoration: BoxDecoration(
+                  color: report.isReady
+                      ? Colors.green.withAlpha(25)
+                      : theme.colorScheme.errorContainer.withAlpha(40),
+                  borderRadius: BorderRadius.circular(NomadBrand.radiusSmall),
+                  border: Border.all(
+                    color: report.isReady ? Colors.green : theme.colorScheme.error,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      report.isReady ? Icons.check_circle : Icons.warning_amber_rounded,
+                      color: report.isReady ? Colors.green : theme.colorScheme.error,
+                      size: 20,
+                    ),
+                    const SizedBox(width: NomadBrand.space8),
+                    Expanded(
+                      child: Text(
+                        report.isReady
+                            ? 'Connection Ready for Builds'
+                            : 'Connection Incomplete / Failed',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: report.isReady ? Colors.green : theme.colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (report.troubleshootingTips.isNotEmpty) ...[
+                const SizedBox(height: NomadBrand.space8),
+                Text(
+                  'Suggested Actions:',
+                  style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                for (final tip in report.troubleshootingTips)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('• ', style: TextStyle(fontWeight: FontWeight.bold)),
+                        Expanded(child: Text(tip, style: theme.textTheme.bodySmall)),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiagnosticRow(ThemeData theme, DiagnosticCheck check) {
+    IconData icon;
+    Color color;
+
+    switch (check.status) {
+      case DiagnosticStageStatus.passed:
+        icon = Icons.check_circle_outline;
+        color = Colors.green;
+        break;
+      case DiagnosticStageStatus.failed:
+        icon = Icons.cancel_outlined;
+        color = theme.colorScheme.error;
+        break;
+      case DiagnosticStageStatus.checking:
+        icon = Icons.hourglass_top;
+        color = Colors.orange;
+        break;
+      case DiagnosticStageStatus.notChecked:
+        icon = Icons.remove_circle_outline;
+        color = theme.disabledColor;
+        break;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: NomadBrand.space8),
+          Expanded(
+            flex: 2,
+            child: Text(
+              check.title,
+              style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              check.message ?? (check.status == DiagnosticStageStatus.notChecked ? 'Not checked' : ''),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: check.status == DiagnosticStageStatus.failed ? theme.colorScheme.error : null,
+              ),
+              textAlign: TextAlign.end,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
   @override
   Widget build(BuildContext context) {
     final result = widget.buildController.lastResult;
@@ -294,6 +609,8 @@ class _BuildDiagnosticsSheetState extends State<BuildDiagnosticsSheet> {
                     ),
                     const SizedBox(height: NomadBrand.space12),
                       _buildCloudEndpointSection(theme),
+                    const SizedBox(height: NomadBrand.space12),
+                    _buildLocalServerSection(theme),
                     const SizedBox(height: NomadBrand.space12),
                     if (!isSuccess && classified != null && classified.kind != BuildErrorKind.unknown) ...[
                       Container(

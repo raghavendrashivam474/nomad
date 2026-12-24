@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nomad_mobile/android_build/providers/build_provider.dart';
 import 'package:nomad_mobile/data/repositories/build_settings_repository.dart';
@@ -56,7 +56,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('build_env_hostLocal')));
     await tester.pumpAndSettle();
     expect(repository.saved, isNull);
-    expect(find.text('Unavailable: offline'), findsNWidgets(2));
+    expect(find.text('Unavailable: offline'), findsNWidgets(3));
   });
 
   testWidgets('keeps an offline saved target and warns', (tester) async {

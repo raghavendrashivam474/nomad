@@ -1,4 +1,5 @@
-﻿import 'app_identity_settings.dart';
+﻿import 'providers/build_environment_state.dart';
+import 'app_identity_settings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'artifact_manager.dart';
@@ -24,6 +25,7 @@ class AndroidBuildController extends ChangeNotifier {
   final BuildProvider provider;
   final ArtifactManager artifactManager;
   final AndroidBuildService? buildService;
+  final BuildEnvironmentState? environmentState;
 
   BuildPhase _phase = BuildPhase.idle;
   EntityId? _activeProjectId;
@@ -36,6 +38,7 @@ class AndroidBuildController extends ChangeNotifier {
     BuildProvider? provider,
     AndroidBuildService? buildService,
     ArtifactManager? artifactManager,
+    this.environmentState,
   })  : buildService = buildService,
         provider = provider ??
             (buildService != null
@@ -91,7 +94,7 @@ class AndroidBuildController extends ChangeNotifier {
 
       final result = await provider.build(BuildRequest(
         projectId: projectId,
-        targetProviderType: targetProviderType,
+        targetProviderType: targetProviderType ?? environmentState?.activeProvider,
         identitySettings: identitySettings,
       ));
       _lastResult = result;

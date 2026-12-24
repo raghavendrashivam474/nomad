@@ -1,4 +1,6 @@
-﻿import 'package:flutter/material.dart';
+﻿import '../android_build/providers/build_environment_state.dart';
+import '../android_build/providers/build_provider.dart';
+import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
 import '../android_build/adb_service.dart';
@@ -22,6 +24,7 @@ class WorkspaceView extends StatefulWidget {
   final ValueChanged<FileNode>? onFileSelected;
   final VoidCallback? onBack;
   final AndroidBuildController? buildController;
+  final BuildEnvironmentState? environmentState;
   final AdbService? adbService;
 
   const WorkspaceView({
@@ -33,6 +36,7 @@ class WorkspaceView extends StatefulWidget {
     this.onFileSelected,
     this.onBack,
     this.buildController,
+    this.environmentState,
     this.adbService,
   });
 
@@ -166,6 +170,83 @@ class _WorkspaceViewState extends State<WorkspaceView> {
         );
       }
     }
+  }
+
+  void _openEnvironmentSwitcher(BuildContext context) {
+    final envState = widget.environmentState;
+    if (envState == null) return;
+
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 8.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.swap_horiz, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Active Build Environment',
+                        style: Theme.of(sheetCtx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(),
+                ListTile(
+                  key: const Key('switch_to_codespaces_tile'),
+                  leading: const Icon(Icons.cloud_outlined),
+                  title: const Text('Cloud Builder (Codespaces)'),
+                  subtitle: const Text('Remote build on GitHub Codespaces runner'),
+                  trailing: envState.activeProvider == BuildProviderType.remoteRunner
+                      ? const Icon(Icons.check_circle, color: Colors.green)
+                      : null,
+                  onTap: () async {
+                    Navigator.of(sheetCtx).pop();
+                    await envState.setActiveProvider(BuildProviderType.remoteRunner);
+                  },
+                ),
+                ListTile(
+                  key: const Key('switch_to_local_server_tile'),
+                  leading: const Icon(Icons.computer),
+                  title: const Text('Local Windows Server'),
+                  subtitle: const Text('Local network FastAPI build daemon (:8000)'),
+                  trailing: envState.activeProvider == BuildProviderType.localServer
+                      ? const Icon(Icons.check_circle, color: Colors.green)
+                      : null,
+                  onTap: () async {
+                    Navigator.of(sheetCtx).pop();
+                    await envState.setActiveProvider(BuildProviderType.localServer);
+                  },
+                ),
+                ListTile(
+                  key: const Key('open_diagnostics_from_switcher_tile'),
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Configure & Diagnostics...'),
+                  subtitle: const Text('Adjust IP, token, timeouts and test connection'),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    _openDiagnosticsSheet();
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _openDiagnosticsSheet() {
@@ -494,6 +575,33 @@ class _WorkspaceViewState extends State<WorkspaceView> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (isAndroidProject && widget.environmentState != null)
+            ListenableBuilder(
+              listenable: widget.environmentState!,
+              builder: (ctx, _) {
+                final envState = widget.environmentState!;
+                final isLocal = envState.activeProvider == BuildProviderType.localServer;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 2.0),
+                  child: ActionChip(
+                    key: const Key('environment_quick_switch_chip'),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    avatar: Icon(
+                      isLocal ? Icons.computer : Icons.cloud_outlined,
+                      size: 14,
+                      color: isLocal ? Colors.blue : Colors.purple,
+                    ),
+                    label: Text(
+                      isLocal ? 'Local Win' : 'Cloud',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () => _openEnvironmentSwitcher(context),
+                  ),
+                );
+              },
+            ),
           if (isAndroidProject && (widget.buildController != null || _internalBuildController != null))
             ListenableBuilder(
               listenable: _buildController,
@@ -505,34 +613,44 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                   children: [
                     if (isBusy)
                       const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0),
+                        padding: EdgeInsets.symmetric(horizontal: 4.0),
                         child: SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2.0),
                         ),
                       )
                     else
                       IconButton(
                         key: const Key('build_apk_button'),
                         tooltip: 'Build APK',
-                        icon: const Icon(Icons.build_circle_outlined),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(2.0),
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: const Icon(Icons.build_circle_outlined, size: 18),
                         onPressed: _triggerAndroidBuild,
                       ),
                     IconButton(
                       key: const Key('build_history_button'),
                       tooltip: 'Build History & Artifacts',
-                      icon: const Icon(Icons.history),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(2.0),
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      icon: const Icon(Icons.history, size: 18),
                       onPressed: _openBuildHistory,
                     ),
                     if (controller.lastResult != null)
                       IconButton(
                         key: const Key('build_diagnostics_button'),
                         tooltip: 'Build Diagnostics',
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(2.0),
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                         icon: Icon(
                           controller.lastResult!.isSuccess
                               ? Icons.assignment_turned_in_outlined
                               : Icons.assignment_late_outlined,
+                          size: 18,
                           color: controller.lastResult!.isSuccess ? Colors.green : Colors.red,
                         ),
                         onPressed: _openDiagnosticsSheet,
@@ -544,13 +662,19 @@ class _WorkspaceViewState extends State<WorkspaceView> {
           IconButton(
             key: const Key('add_folder_button'),
             tooltip: 'New Folder',
-            icon: const Icon(Icons.create_new_folder_outlined),
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(2.0),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            icon: const Icon(Icons.create_new_folder_outlined, size: 18),
             onPressed: () => _showCreateDialog(FileNodeType.folder),
           ),
           IconButton(
             key: const Key('add_file_button'),
             tooltip: 'New File',
-            icon: const Icon(Icons.note_add_outlined),
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(2.0),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            icon: const Icon(Icons.note_add_outlined, size: 18),
             onPressed: () => _showCreateDialog(FileNodeType.file),
           ),
         ],

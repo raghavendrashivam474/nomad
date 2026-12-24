@@ -155,7 +155,7 @@ void main() {
       // Must fail honestly instead of silently executing on LocalHost!
       expect(result.status, equals(BuildStatus.failure));
       expect(controller.phase, equals(BuildPhase.failure));
-      expect(result.errorMessage, contains('Target build provider (Cloud Build API) is unavailable'));
+      expect(result.errorMessage, contains('Target build provider (Cloud Build API (Codespaces)) is unavailable'));
     });
   });
 }

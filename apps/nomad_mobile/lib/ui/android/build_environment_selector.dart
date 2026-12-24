@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../android_build/providers/build_provider.dart';
 import '../../data/repositories/build_settings_repository.dart';
@@ -24,6 +24,7 @@ class BuildEnvironmentSelector extends StatefulWidget {
 
   static String labelFor(BuildProviderType type) => switch (type) {
         BuildProviderType.remoteRunner => 'Cloud Builder (Codespaces)',
+        BuildProviderType.localServer => 'Local Windows Server',
         BuildProviderType.hostLocal => 'Workstation Host',
         BuildProviderType.onDeviceCompanion => 'On-Device Companion (Termux)',
       };
@@ -36,6 +37,7 @@ class BuildEnvironmentSelector extends StatefulWidget {
 class _BuildEnvironmentSelectorState extends State<BuildEnvironmentSelector> {
   static const _order = [
     BuildProviderType.remoteRunner,
+    BuildProviderType.localServer,
     BuildProviderType.hostLocal,
     BuildProviderType.onDeviceCompanion,
   ];

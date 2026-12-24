@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:io';
 import 'package:nomad_core/nomad_core.dart';
 import '../build_result.dart';
@@ -31,7 +31,9 @@ class UnavailableFallbackProvider implements BuildProvider {
   Future<BuildResult> build(BuildRequest request) async {
     if (explicitTarget != null) {
       final targetName = explicitTarget == BuildProviderType.remoteRunner
-          ? 'Cloud Build API'
+          ? 'Cloud Build API (Codespaces)'
+          : explicitTarget == BuildProviderType.localServer
+              ? 'Local Windows Server'
           : explicitTarget == BuildProviderType.onDeviceCompanion
               ? 'On-Device Companion Agent'
               : 'Workstation Host';

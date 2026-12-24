@@ -12,6 +12,9 @@ enum BuildProviderType {
 
   /// Executed remotely on an external cloud worker / CI runner.
   remoteRunner,
+
+  /// Executed on a local-network Windows/macOS/Linux build server via HTTP API.
+  localServer,
 }
 
 /// Capabilities and operational status of a [BuildProvider].
