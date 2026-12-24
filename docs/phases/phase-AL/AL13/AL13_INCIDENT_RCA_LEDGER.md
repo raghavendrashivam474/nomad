@@ -1,4 +1,4 @@
-﻿# AL-13 Incident Root Cause Analysis (RCA) & Attempt Ledger
+# AL-13 Incident Root Cause Analysis (RCA) & Attempt Ledger
 
 This document maintains an in-depth relational record of every defect, diagnostic attempt, failed hypothesis, and final resolution during Milestone AL-13.
 It is linked via foreign key (`DEF_ID`) to [`AL13_DEFECT_REGISTER.md`](./AL13_DEFECT_REGISTER.md).
@@ -141,3 +141,32 @@ It is linked via foreign key (`DEF_ID`) to [`AL13_DEFECT_REGISTER.md`](./AL13_DE
 
 * **Architectural Rationale:** Guarantees test fakes conform faithfully to the production service contract.
 * **Verification:** `flutter analyze` and `flutter test` pass with zero analyzer errors.
+---
+
+### [DEF-AL13-006] Premature Abort in BuildOrchestrator When Preceding Provider Probe Throws
+* **Foreign Key (`DEF_ID`):** `DEF-AL13-006`
+* **Target Component:** `apps/nomad_mobile/lib/android_build/providers/build_orchestrator.dart`
+* **Failure Mode / Symptom:** When an explicit target (e.g. `BuildProviderType.remoteRunner`) was requested in an orchestrator configured with `[CompanionBuildProvider, CloudBuildProvider]`, a failure probing companion (e.g. companion daemon offline causing `SocketException`) caused `selectOptimalProvider` to immediately return `UnavailableFallbackProvider` claiming the cloud target was unavailable without ever checking the cloud provider.
+* **Attempt History:**
+  1. **Attempt 1 (Failed):** Caught error and checked `if (targetType != null) return UnavailableFallbackProvider(...)`.
+     * *Why it failed:* Assumed any exception during provider iteration belonged to the targeted provider, ignoring multi-provider topologies where earlier providers might fail before the target is evaluated.
+  2. **Attempt 2 (Worked):** Added caught probe errors to `probed` capabilities accumulator, continued iterating, and only returned `UnavailableFallbackProvider` if the specific targeted provider was evaluated and confirmed unavailable or if all providers were exhausted without a match.
+     * *Why it works:* Isolates provider probe failures from one another, ensuring targeted requests reach their intended provider deterministically while maintaining zero silent fallback.
+* **Architectural Rationale:** Preserves strict non-fallback isolation while allowing robust multi-provider configurations where individual backends may be offline.
+* **Verification:** `test/android_build/providers/build_orchestrator_test.dart` verified targeted provider selection with throwing companion provider.
+---
+
+### [DEF-AL13-007] Missing Provider Contract Imports in BuildDiagnosticsSheet
+* **Foreign Key (`DEF_ID`):** `DEF-AL13-007`
+* **Target Component:** `apps/nomad_mobile/lib/ui/android/build_diagnostics_sheet.dart`
+* **Failure Mode / Symptom:** Dart compiler failed when building `test/ui/android/build_diagnostics_sheet_test.dart`:
+  * `'BuildOrchestrator' isn't a type.`
+  * `The method 'BuildCapabilities' isn't defined for the type '_BuildDiagnosticsSheetState'.`
+  * `The getter 'BuildProviderType' isn't defined.`
+* **Attempt History:**
+  1. **Attempt 1 (Failed):** Injected `BuildEnvironmentSelector` probe callback referencing `BuildOrchestrator` and `BuildProviderType` into `build_diagnostics_sheet.dart` without verifying that those symbols were imported.
+     * *Why it failed:* `build_diagnostics_sheet.dart` previously only imported `android_build/build_result.dart` and `cloud_build_api_client.dart`; it never directly referenced the orchestrator or provider enum contracts.
+  2. **Attempt 2 (Worked):** Added explicit imports for `../../android_build/providers/build_provider.dart` and `../../android_build/providers/build_orchestrator.dart`.
+     * *Why it works:* Satisfies compiler symbol resolution across all embedded provider probe invocations.
+* **Architectural Rationale:** Ensures self-contained compilation of diagnostics sheet UI components while directly interrogating the active orchestrator.
+* **Verification:** `flutter analyze` and `test/ui/android/build_diagnostics_sheet_test.dart` both passed with 0 errors.

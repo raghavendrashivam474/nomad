@@ -1,4 +1,4 @@
-﻿# AL-13 Defect & Quality Register
+# AL-13 Defect & Quality Register
 
 This document registers all defects, regressions, and quality anomalies discovered and resolved during Milestone AL-13.
 For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md).
@@ -14,6 +14,8 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 | `DEF-AL13-003` | ArtifactManager (Path Validation) | Moderate | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-003-premature-normalization-in-artifactmanagerstoreartifact-bypassing-traversal-checks) |
 | `DEF-AL13-004` | AppIdentitySettings (Model) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-004-missing-convenience-property-escapedxmldisplayname-on-appidentitysettings) |
 | `DEF-AL13-005` | AndroidBuildService Mocks (Test Suite) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-005-test-mock-fakeandroidbuildservicebuild-method-signature-mismatch) |
+| `DEF-AL13-006` | BuildOrchestrator (Provider Probing) | Moderate | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-006-premature-abort-in-buildorchestrator-when-preceding-provider-probe-throws) |
+| `DEF-AL13-007` | BuildDiagnosticsSheet (Compilation) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-007-missing-provider-contract-imports-in-builddiagnosticssheet) |
 
 ---
 
@@ -71,3 +73,11 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 * **Resolution:** Updated mock signatures to accept `{AppIdentitySettings? identitySettings, Duration? timeout}`.
 * **RCA & Attempts:** See [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-005-test-mock-fakeandroidbuildservicebuild-method-signature-mismatch).
 * **Verification:** `flutter analyze` and `flutter test` pass with 0 warnings.
+### `DEF-AL13-006`: Premature abort in BuildOrchestrator when preceding provider probe throws
+* **Component:** `apps/nomad_mobile/lib/android_build/providers/build_orchestrator.dart`
+* **Severity:** Moderate
+* **Status:** Resolved
+* **Description:** In `BuildOrchestrator.selectOptimalProvider([targetType])`, if an earlier registered provider threw an exception or timed out during probing, the `catch` block prematurely returned `UnavailableFallbackProvider` without evaluating remaining candidates matching `targetType`.
+* **Resolution:** In `selectOptimalProvider`, record probe error capabilities without early-returning unless the matching target is found or all registered providers are exhausted.
+* **RCA & Attempts:** See [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-006-premature-abort-in-buildorchestrator-when-preceding-provider-probe-throws).
+* **Verification:** `test/android_build/providers/build_orchestrator_test.dart` passes.
