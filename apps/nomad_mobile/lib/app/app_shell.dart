@@ -1,3 +1,4 @@
+﻿import '../android_build/providers/build_environment_state.dart';
 import 'package:flutter/material.dart';
 import '../data/repositories/build_settings_repository.dart';
 import 'package:nomad_core/nomad_core.dart';
@@ -8,6 +9,8 @@ import '../android_build/providers/build_orchestrator.dart';
 import '../android_build/providers/local_host_build_provider.dart';
 import '../android_build/providers/companion_build_provider.dart';
 import '../android_build/providers/cloud_build_provider.dart';
+import '../android_build/providers/local_build_server_provider.dart';
+import '../data/repositories/local_server_secure_storage.dart';
 import '../android_build/android_build_service.dart';
 import '../android_build/artifact_manager.dart';
 import '../android_build/project_materializer.dart';
@@ -57,10 +60,12 @@ class _AppShellState extends State<AppShell> {
   AndroidBuildController? _buildController;
   final AdbService _adbService = AdbService();
   final BuildSettingsRepository _buildSettingsRepository = BuildSettingsRepository();
+  late final BuildEnvironmentState _environmentState;
 
   @override
   void initState() {
     super.initState();
+    _environmentState = BuildEnvironmentState(repository: _buildSettingsRepository)..loadFromPersistence();
     _terminalController = TerminalController(
       workspaceRepository: widget.workspaceRepository,
       contentRepository: widget.contentRepository,
@@ -188,17 +193,29 @@ class _AppShellState extends State<AppShell> {
           _buildController?.updateProgress(status);
         },
       );
+      final localServerProvider = LocalBuildServerProvider(
+        settingsRepository: _buildSettingsRepository,
+        secureStorage: LocalServerSecureStorage(),
+        workspaceRepository: widget.workspaceRepository,
+        contentRepository: widget.contentRepository,
+        artifactManager: artifactManager,
+        onProgress: (status, _) {
+          _buildController?.updateProgress(status);
+        },
+      );
       final orchestrator = BuildOrchestrator(
         providers: [
           LocalHostBuildProvider(buildService: buildService),
           companionProvider,
           cloudProvider,
+          localServerProvider,
         ],
       );
       _buildController = AndroidBuildController(
         provider: orchestrator,
         artifactManager: artifactManager,
         buildService: buildService,
+        environmentState: _environmentState,
       );
     }
     setState(() {
@@ -390,6 +407,7 @@ class _AppShellState extends State<AppShell> {
                                         contentRepository:
                                             widget.contentRepository,
                                         buildController: _buildController,
+                                        environmentState: _environmentState,
                                         adbService: _adbService,
                                         selectedNodeId: _activeFileNode?.id,
                                         onFileSelected: _onFileSelected,
@@ -625,6 +643,7 @@ class _AppShellState extends State<AppShell> {
                           workspaceRepository: widget.workspaceRepository,
                           contentRepository: widget.contentRepository,
                           buildController: _buildController,
+                          environmentState: _environmentState,
                           adbService: _adbService,
                           selectedNodeId: _activeFileNode?.id,
                           onFileSelected: _onFileSelected,
