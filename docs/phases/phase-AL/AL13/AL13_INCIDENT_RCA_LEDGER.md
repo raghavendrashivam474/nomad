@@ -170,3 +170,17 @@ It is linked via foreign key (`DEF_ID`) to [`AL13_DEFECT_REGISTER.md`](./AL13_DE
      * *Why it works:* Satisfies compiler symbol resolution across all embedded provider probe invocations.
 * **Architectural Rationale:** Ensures self-contained compilation of diagnostics sheet UI components while directly interrogating the active orchestrator.
 * **Verification:** `flutter analyze` and `test/ui/android/build_diagnostics_sheet_test.dart` both passed with 0 errors.
+---
+
+### [DEF-AL13-008] Starter Template Test Assumed Legacy Manifest Package Attribute
+* **Foreign Key (`DEF_ID`):** `DEF-AL13-008`
+* **Target Component:** `apps/nomad_mobile/test/data/templates/al13_starter_template_compatibility_test.dart`
+* **Failure Mode / Symptom:** Test failure in `al13_starter_template_compatibility_test.dart`:
+  `Expected: not null, Actual: <null>` when evaluating `RegExp(r'package="([^"]+)"').firstMatch(manifest)`.
+* **Attempt History:**
+  1. **Attempt 1 (Failed):** Queried generated `AndroidManifest.xml` for `package="..."` attribute to verify non-conflicting package IDs across all 5 templates.
+     * *Why it failed:* Nomad templates migrated to AGP 8.7.3 in AL-12, which deprecates the `package` attribute in `AndroidManifest.xml` in favor of declarative `namespace` and `applicationId` DSL properties in `app/build.gradle.kts`.
+  2. **Attempt 2 (Worked):** Adjusted regex parser to inspect `app/build.gradle.kts` for `applicationId = "..."` and `namespace = "..."`.
+     * *Why it works:* Correctly verifies modern AGP 8 DSL configuration and ensures all 5 templates maintain strictly isolated unique application IDs.
+* **Architectural Rationale:** Conforms test verifications to modern Android build conventions without polluting starter template manifests with deprecated attributes.
+* **Verification:** `test/data/templates/al13_starter_template_compatibility_test.dart` verified all 5 starter templates produce unique application IDs.

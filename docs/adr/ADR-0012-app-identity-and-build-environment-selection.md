@@ -1,4 +1,4 @@
-﻿# ADR-0012: Custom App Identity and Developer-Controlled Build Environment Selection
+# ADR-0012: Custom App Identity and Developer-Controlled Build Environment Selection
 
 **Status:** Accepted  
 **Date:** March 2026  

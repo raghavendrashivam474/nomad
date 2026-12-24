@@ -16,6 +16,7 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 | `DEF-AL13-005` | AndroidBuildService Mocks (Test Suite) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-005-test-mock-fakeandroidbuildservicebuild-method-signature-mismatch) |
 | `DEF-AL13-006` | BuildOrchestrator (Provider Probing) | Moderate | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-006-premature-abort-in-buildorchestrator-when-preceding-provider-probe-throws) |
 | `DEF-AL13-007` | BuildDiagnosticsSheet (Compilation) | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-007-missing-provider-contract-imports-in-builddiagnosticssheet) |
+| `DEF-AL13-008` | Template Compatibility Test | Minor | Resolved | [View RCA in Ledger](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-008-starter-template-test-assumed-legacy-manifest-package-attribute) |
 
 ---
 
@@ -81,3 +82,13 @@ For full Root Cause Analysis, failed attempts, and technical rationale, see [`AL
 * **Resolution:** In `selectOptimalProvider`, record probe error capabilities without early-returning unless the matching target is found or all registered providers are exhausted.
 * **RCA & Attempts:** See [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-006-premature-abort-in-buildorchestrator-when-preceding-provider-probe-throws).
 * **Verification:** `test/android_build/providers/build_orchestrator_test.dart` passes.
+---
+
+### `DEF-AL13-008`: Starter template test assumed legacy manifest package attribute
+* **Component:** `apps/nomad_mobile/test/data/templates/al13_starter_template_compatibility_test.dart`
+* **Severity:** Minor
+* **Status:** Resolved
+* **Description:** The starter template compatibility test attempted to assert package namespace isolation by parsing `package="..."` from `AndroidManifest.xml`. Modern Android Gradle Plugin 8.x templates define `namespace` and `applicationId` inside `app/build.gradle.kts` and omit the deprecated manifest package attribute, causing the test assertion to fail with a null match.
+* **Resolution:** Updated the test assertion to extract `applicationId` and `namespace` directly from `app/build.gradle.kts`, verifying distinct application IDs across all 5 starter templates (`com.nomad.lab`, `com.nomad.memo`, `com.nomad.penny`, `com.nomad.progress`, `com.nomad.goodhours`).
+* **RCA & Attempts:** See [`AL13_INCIDENT_RCA_LEDGER.md`](./AL13_INCIDENT_RCA_LEDGER.md#def-al13-008-starter-template-test-assumed-legacy-manifest-package-attribute).
+* **Verification:** `test/data/templates/al13_starter_template_compatibility_test.dart` passes all 6 tests.
