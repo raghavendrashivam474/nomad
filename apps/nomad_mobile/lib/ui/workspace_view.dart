@@ -1,4 +1,4 @@
-﻿import '../android_build/providers/build_environment_state.dart';
+import '../android_build/providers/build_environment_state.dart';
 import '../android_build/providers/build_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
@@ -13,6 +13,7 @@ import '../android_build/android_build_service.dart';
 import '../android_build/artifact_manager.dart';
 import '../android_build/project_materializer.dart';
 import '../branding/nomad_brand.dart';
+import '../portability/project_archive_service.dart';
 import 'android/build_diagnostics_sheet.dart';
 import 'android/build_history_sheet.dart';
 
@@ -26,6 +27,7 @@ class WorkspaceView extends StatefulWidget {
   final AndroidBuildController? buildController;
   final BuildEnvironmentState? environmentState;
   final AdbService? adbService;
+  final ProjectArchiveService? archiveService;
 
   const WorkspaceView({
     super.key,
@@ -38,6 +40,7 @@ class WorkspaceView extends StatefulWidget {
     this.buildController,
     this.environmentState,
     this.adbService,
+    this.archiveService,
   });
 
   @override
@@ -54,9 +57,18 @@ class _WorkspaceViewState extends State<WorkspaceView> {
   AndroidBuildController get _buildController =>
       widget.buildController ?? _internalBuildController!;
 
+  late final ProjectArchiveService _archiveService;
+
   @override
   void initState() {
     super.initState();
+    _archiveService = widget.archiveService ??
+        ProjectArchiveService(
+          projectRepository: _ThrowingProjectRepository(),
+          workspaceRepository: widget.workspaceRepository,
+          fileContentRepository: widget.contentRepository ??
+              _ThrowingFileContentRepository(),
+        );
     _loadNodes();
     if (widget.project.type == ProjectType.android && widget.buildController == null) {
       if (widget.contentRepository != null) {
@@ -78,21 +90,21 @@ class _WorkspaceViewState extends State<WorkspaceView> {
             _internalBuildController?.updateProgress(status);
           },
         );
-          final cloudProvider = CloudBuildProvider(
-            workspaceRepository: widget.workspaceRepository,
-            contentRepository: widget.contentRepository!,
-            artifactManager: artifactManager,
-            onProgress: (status, _) {
-              _internalBuildController?.updateProgress(status);
-            },
-          );
-          final orchestrator = BuildOrchestrator(
-            providers: [
-              LocalHostBuildProvider(buildService: buildService),
-              companionProvider,
-              cloudProvider,
-            ],
-          );
+        final cloudProvider = CloudBuildProvider(
+          workspaceRepository: widget.workspaceRepository,
+          contentRepository: widget.contentRepository!,
+          artifactManager: artifactManager,
+          onProgress: (status, _) {
+            _internalBuildController?.updateProgress(status);
+          },
+        );
+        final orchestrator = BuildOrchestrator(
+          providers: [
+            LocalHostBuildProvider(buildService: buildService),
+            companionProvider,
+            cloudProvider,
+          ],
+        );
         _internalBuildController = AndroidBuildController(
           provider: orchestrator,
           artifactManager: artifactManager,
@@ -142,10 +154,53 @@ class _WorkspaceViewState extends State<WorkspaceView> {
     }
   }
 
+  Future<void> _exportProject() async {
+    if (widget.contentRepository == null) return;
+    try {
+      final result = await _archiveService.exportProject(widget.project);
+      if (mounted && !result.cancelled) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.success
+                  ? 'Exported "${widget.project.name}" archive'
+                  : 'Export failed: ${result.message}',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Export error: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareProject() async {
+    if (widget.contentRepository == null) return;
+    try {
+      await _archiveService.shareProject(widget.project);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Share error: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _triggerAndroidBuild() async {
     final controller = _buildController;
     if (controller.isBusy) return;
-
     try {
       final res = await controller.startBuild(widget.project.id);
       if (mounted) {
@@ -175,7 +230,6 @@ class _WorkspaceViewState extends State<WorkspaceView> {
   void _openEnvironmentSwitcher(BuildContext context) {
     final envState = widget.environmentState;
     if (envState == null) return;
-
     showModalBottomSheet<void>(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -302,7 +356,6 @@ class _WorkspaceViewState extends State<WorkspaceView> {
               if (name.isEmpty || name.contains('/') || name.contains('\\')) {
                 return;
               }
-
               final now = DateTime.now();
               final newNode = FileNode(
                 id: EntityId(const Uuid().v4()),
@@ -313,7 +366,6 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                 createdAt: now,
                 updatedAt: now,
               );
-
               await widget.workspaceRepository.createNode(newNode);
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
@@ -364,7 +416,6 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                   newName == node.name) {
                 return;
               }
-
               await widget.workspaceRepository.renameNode(node.id, newName);
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
@@ -573,6 +624,7 @@ class _WorkspaceViewState extends State<WorkspaceView> {
               : _folderBreadcrumbs.map((f) => f.name).join('/'),
           style: const TextStyle(fontWeight: FontWeight.bold),
           overflow: TextOverflow.ellipsis,
+          maxLines: 1,
         ),
         actions: [
           if (isAndroidProject && widget.environmentState != null)
@@ -677,6 +729,40 @@ class _WorkspaceViewState extends State<WorkspaceView> {
             icon: const Icon(Icons.note_add_outlined, size: 18),
             onPressed: () => _showCreateDialog(FileNodeType.file),
           ),
+          PopupMenuButton<String>(
+            key: const Key('workspace_overflow_menu'),
+            tooltip: 'More Options',
+            icon: const Icon(Icons.more_vert),
+            onSelected: (val) {
+              if (val == 'export') {
+                _exportProject();
+              } else if (val == 'share') {
+                _shareProject();
+              }
+            },
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
+                value: 'export',
+                child: Row(
+                  children: [
+                    Icon(Icons.archive_outlined, size: 18),
+                    SizedBox(width: NomadBrand.space8),
+                    Text('Export as ZIP'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'share',
+                child: Row(
+                  children: [
+                    Icon(Icons.share_outlined, size: 18),
+                    SizedBox(width: NomadBrand.space8),
+                    Text('Share Archive'),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ],
       ),
       body: _isLoading
@@ -754,6 +840,8 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                               ),
                               title: Text(
                                 node.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontWeight: isSelected
                                       ? FontWeight.bold
@@ -825,5 +913,12 @@ class _WorkspaceViewState extends State<WorkspaceView> {
   }
 }
 
+class _ThrowingProjectRepository implements ProjectRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
-
+class _ThrowingFileContentRepository implements FileContentRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

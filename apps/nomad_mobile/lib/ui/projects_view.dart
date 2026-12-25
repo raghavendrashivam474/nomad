@@ -1,17 +1,19 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
-
 import '../branding/nomad_brand.dart';
 import '../data/templates/web_template.dart';
 import '../data/templates/android_starter_template.dart';
 import '../data/templates/android_template_generator.dart';
+import '../portability/project_archive_service.dart';
+import 'portability/import_preview_dialog.dart';
 
 /// Displays the list of user projects and the "Create Project" dialog.
 class ProjectsView extends StatefulWidget {
   final ProjectRepository repository;
   final WorkspaceRepository? workspaceRepository;
   final FileContentRepository? contentRepository;
+  final ProjectArchiveService? archiveService;
   final void Function(Project)? onProjectSelected;
 
   const ProjectsView({
@@ -19,6 +21,7 @@ class ProjectsView extends StatefulWidget {
     required this.repository,
     this.workspaceRepository,
     this.contentRepository,
+    this.archiveService,
     this.onProjectSelected,
   });
 
@@ -29,10 +32,19 @@ class ProjectsView extends StatefulWidget {
 class _ProjectsViewState extends State<ProjectsView> {
   List<Project> _projects = [];
   bool _isLoading = true;
+  late final ProjectArchiveService _archiveService;
 
   @override
   void initState() {
     super.initState();
+    _archiveService = widget.archiveService ??
+        ProjectArchiveService(
+          projectRepository: widget.repository,
+          workspaceRepository: widget.workspaceRepository ??
+              _ThrowingWorkspaceRepository(),
+          fileContentRepository: widget.contentRepository ??
+              _ThrowingFileContentRepository(),
+        );
     _loadProjects();
   }
 
@@ -44,6 +56,105 @@ class _ProjectsViewState extends State<ProjectsView> {
         _projects = projects;
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _importArchive() async {
+    if (widget.workspaceRepository == null || widget.contentRepository == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Workspace storage not initialized for import')),
+      );
+      return;
+    }
+
+    try {
+      final staged = await _archiveService.pickAndInspectArchive();
+      if (staged == null || !mounted) return;
+
+      final confirmation = await ImportPreviewDialog.show(
+        context,
+        inspection: staged.inspection,
+      );
+
+      if (confirmation == null) {
+        _archiveService.discardStagedArchive(staged);
+        return;
+      }
+
+      final imported = await _archiveService.executeImport(
+        staged: staged,
+        projectType: confirmation.projectType,
+        projectName: confirmation.projectName,
+      );
+
+      await _loadProjects();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Imported "${imported.name}" successfully'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Import failed: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _exportProject(Project project) async {
+    if (widget.workspaceRepository == null || widget.contentRepository == null) {
+      return;
+    }
+    try {
+      final result = await _archiveService.exportProject(project);
+      if (mounted && !result.cancelled) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.success
+                  ? 'Exported "${project.name}" archive'
+                  : 'Export failed: ${result.message}',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Export error: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareProject(Project project) async {
+    if (widget.workspaceRepository == null || widget.contentRepository == null) {
+      return;
+    }
+    try {
+      await _archiveService.shareProject(project);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Share error: $e'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
     }
   }
 
@@ -64,7 +175,6 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     try {
       await widget.repository.saveProject(newProject);
-
       final workspace = widget.workspaceRepository;
       final contents = widget.contentRepository;
 
@@ -74,7 +184,6 @@ class _ProjectsViewState extends State<ProjectsView> {
           'style.css': WebTemplate.styleCss,
           'script.js': WebTemplate.scriptJs,
         };
-
         for (final entry in starters.entries) {
           final node = FileNode(
             id: EntityId(const Uuid().v4()),
@@ -101,14 +210,12 @@ class _ProjectsViewState extends State<ProjectsView> {
         );
       }
     } catch (e) {
-      // Partial failure: roll back everything we may have written.
       try {
         await widget.repository.deleteProject(projectId);
         await widget.workspaceRepository?.deleteAllNodesForProject(projectId);
         await widget.contentRepository?.deleteAllContentForProject(projectId);
-      } catch (_) {
-        // Surface the original failure, not the cleanup failure.
-      }
+      } catch (_) {}
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -120,14 +227,10 @@ class _ProjectsViewState extends State<ProjectsView> {
       }
       return;
     }
+
     await _loadProjects();
   }
 
-  /// Creates the folder tree and file nodes for an Android project.
-  ///
-  /// Android projects have nested directories (e.g. app/src/main/java/...).
-  /// This method creates folder [FileNode]s first, then file nodes under
-  /// the correct parent, and finally writes content for each file.
   Future<void> _createAndroidProjectFiles(
     EntityId projectId,
     String projectName,
@@ -141,26 +244,23 @@ class _ProjectsViewState extends State<ProjectsView> {
       projectName: projectName,
     );
 
-    // Collect all unique directory paths from the generated template.
     final dirPaths = <String>{};
     for (final filePath in files.keys) {
-      final parts = filePath.split("/");
+      final parts = filePath.split('/');
       for (var i = 1; i < parts.length; i++) {
-        dirPaths.add(parts.sublist(0, i).join("/"));
+        dirPaths.add(parts.sublist(0, i).join('/'));
       }
     }
 
-    // Sort by depth so parents are created before children.
     final sortedDirs = dirPaths.toList()
-      ..sort((a, b) => a.split("/").length.compareTo(b.split("/").length));
+      ..sort((a, b) => a.split('/').length.compareTo(b.split('/').length));
 
-    // Map from logical directory path to its FileNode id.
     final dirNodeIds = <String, EntityId>{};
     for (final dirPath in sortedDirs) {
-      final parts = dirPath.split("/");
+      final parts = dirPath.split('/');
       final dirName = parts.last;
       final parentPath =
-          parts.length > 1 ? parts.sublist(0, parts.length - 1).join("/") : null;
+          parts.length > 1 ? parts.sublist(0, parts.length - 1).join('/') : null;
       final parentId = parentPath != null ? dirNodeIds[parentPath] : null;
       final node = FileNode(
         id: EntityId(const Uuid().v4()),
@@ -175,12 +275,11 @@ class _ProjectsViewState extends State<ProjectsView> {
       dirNodeIds[dirPath] = node.id;
     }
 
-    // Create file nodes and write content.
     for (final entry in files.entries) {
-      final parts = entry.key.split("/");
+      final parts = entry.key.split('/');
       final fileName = parts.last;
       final parentPath =
-          parts.length > 1 ? parts.sublist(0, parts.length - 1).join("/") : null;
+          parts.length > 1 ? parts.sublist(0, parts.length - 1).join('/') : null;
       final parentId = parentPath != null ? dirNodeIds[parentPath] : null;
       final node = FileNode(
         id: EntityId(const Uuid().v4()),
@@ -307,6 +406,7 @@ class _ProjectsViewState extends State<ProjectsView> {
         );
       },
     );
+
     if (!confirmed) return;
     await _createProject(
       nameController.text.trim(),
@@ -327,6 +427,21 @@ class _ProjectsViewState extends State<ProjectsView> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Projects',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            key: const Key('import_project_button'),
+            tooltip: 'Import ZIP Archive',
+            icon: const Icon(Icons.file_download_outlined),
+            onPressed: _importArchive,
+          ),
+          const SizedBox(width: NomadBrand.space8),
+        ],
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _projects.isEmpty
@@ -351,7 +466,7 @@ class _ProjectsViewState extends State<ProjectsView> {
                         ),
                         const SizedBox(height: NomadBrand.space8),
                         Text(
-                          'Create your first project and start building.',
+                          'Create your first project or import a ZIP archive.',
                           textAlign: TextAlign.center,
                           style:
                               Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -359,6 +474,13 @@ class _ProjectsViewState extends State<ProjectsView> {
                                         .colorScheme
                                         .onSurfaceVariant,
                                   ),
+                        ),
+                        const SizedBox(height: NomadBrand.space16),
+                        OutlinedButton.icon(
+                          key: const Key('import_empty_state_button'),
+                          onPressed: _importArchive,
+                          icon: const Icon(Icons.file_download_outlined),
+                          label: const Text('Import Project ZIP'),
                         ),
                       ],
                     ),
@@ -396,10 +518,49 @@ class _ProjectsViewState extends State<ProjectsView> {
                         subtitle: Text(
                           isWeb ? 'Type: Web' : 'Type: Android',
                         ),
-                        trailing: IconButton(
-                          key: Key('delete_project_${project.name}'),
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _deleteProject(project.id),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            PopupMenuButton<String>(
+                              key: Key('project_menu_${project.name}'),
+                              tooltip: 'Project Options',
+                              icon: const Icon(Icons.more_vert),
+                              onSelected: (val) {
+                                if (val == 'export') {
+                                  _exportProject(project);
+                                } else if (val == 'share') {
+                                  _shareProject(project);
+                                }
+                              },
+                              itemBuilder: (ctx) => [
+                                const PopupMenuItem(
+                                  value: 'export',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.archive_outlined, size: 18),
+                                      SizedBox(width: NomadBrand.space8),
+                                      Text('Export as ZIP'),
+                                    ],
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'share',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.share_outlined, size: 18),
+                                      SizedBox(width: NomadBrand.space8),
+                                      Text('Share Archive'),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            IconButton(
+                              key: Key('delete_project_${project.name}'),
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => _deleteProject(project.id),
+                            ),
+                          ],
                         ),
                         onTap: () => widget.onProjectSelected?.call(project),
                       ),
@@ -416,3 +577,12 @@ class _ProjectsViewState extends State<ProjectsView> {
   }
 }
 
+class _ThrowingWorkspaceRepository implements WorkspaceRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ThrowingFileContentRepository implements FileContentRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
