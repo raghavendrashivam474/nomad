@@ -175,3 +175,56 @@ During the full-workspace pre-commit static analysis sweep (`flutter analyze`), 
 - Added `const` to all `DomainException` throws in `archive_exporter.dart` and `archive_importer.dart`.
 - Converted test `EntityId` declarations and arguments to `const` in `archive_exporter_test.dart`.
 - **Verification**: `flutter analyze` reports `No issues found!` (0 errors, 0 warnings, 0 lints), and all 22 portability tests pass cleanly.
+
+---
+
+## Incident RLA-009: Assumed Control-Flow Structure in AndroidBuildController
+### 1. Reason
+During the implementation of initiation-time build environment snapshotting in `lib/android_build/android_build_controller.dart`, an automated script replacement failed with `oldFinally not found`. The script assumed `startBuild()` cleaned up via a single `try ... finally` block, whereas the existing method structured completion via a `try` block returning `result` and a `catch (e)` block returning `fallbackResult`.
+
+### 2. Log
+- **Discovered**: AL14-WR1 during script execution on `android_build_controller.dart`.
+- **Runtime Trace**:
+  - `oldFinally not found: OperationStopped: RuntimeException`
+
+### 3. Apply
+- Inspected the exact return sites of `startBuild()`.
+- Implemented targeted replacements at both the normal return (`_activeBuildProviderType = null; return result;`) and fallback error return (`_activeBuildProviderType = null; return fallbackResult;`).
+- Added `activeBuildProviderType` getter to reflect the immutable initiation-time build provider.
+- **Verification**: `flutter analyze lib/android_build/android_build_controller.dart` produced zero issues (`No issues found!`).
+
+### RLA-010: Test Compilation Failure in Workspace Responsive Header Suite
+- **Date**: 2026-12-25
+- **Category**: Test Harness / Import Paths
+- **Reason**: Test generated with fictitious domain entity import paths and repository interface names instead of using the canonical `nomad_core` models and `WorkspaceRepository`/`FileContentRepository` contracts required by `WorkspaceView`.
+- **Log**: Logged as DEF-AL14-010.
+- **Apply**: Rewrote `test/ui/workspace_responsive_header_test.dart` using `package:nomad_core/nomad_core.dart` and proper `WorkspaceRepository`/`FileContentRepository` dummy implementations. Verified clean compilation and execution.
+## Incident RLA-011: pumpAndSettle Timeout on CircularProgressIndicator
+
+### 1. Reason
+When testing the environment quick-switch lock during an active build, `buildController.setBusy(true)` triggers the display of a continuous `CircularProgressIndicator` in the `AppBar`. Calling `tester.pumpAndSettle()` causes an indefinite wait and timeout because the progress animation frame schedule never settles.
+
+### 2. Log
+- **Discovered**: In `test/ui/workspace_responsive_header_test.dart` during test execution.
+- **Runtime Trace**: `pumpAndSettle timed out` at `WidgetTester.pumpAndSettle`.
+
+### 3. Apply
+- Replaced `await tester.pumpAndSettle()` with `await tester.pump()` during the `isBusy == true` verification step.
+- Resumed `await tester.pumpAndSettle()` after `isBusy = false` when the progress indicator is unmounted.
+## Incident RLA-012: add_folder_button Primary Action Folded on Compact Layouts
+
+### 1. Reason
+During the implementation of responsive `AppBar` actions for compact screens, `add_folder_button` was wrapped in `if (!isCompact)`. The sprint specification mandates preserving primary actions (`build_apk_button`, `add_folder_button`, `add_file_button`) on the app bar across all screen widths, only consolidating secondary actions (`build_history_button`, `build_diagnostics_button`). Because Flutter tests run with a default DPR of 3.0 (logical width ~267px), `add_folder_button` was not found in `test/widget_test.dart`.
+
+### 2. Log
+- **Discovered**: `test/widget_test.dart` line 325 failed with `Found 0 widgets with key ['add_folder_button']`.
+- **Runtime Trace**: `WidgetController._getElementPoint` failed in `widget_test.dart:170`.
+
+### 3. Apply
+- Removed the `!isCompact` condition surrounding `add_folder_button` in `lib/ui/workspace_view.dart`, making it always directly present in the `AppBar` actions.
+- Kept the compact overflow menu for secondary actions (`build_history_button`, `build_diagnostics_button`).
+- Updated `test/ui/workspace_responsive_header_test.dart` to assert that `add_folder_button` is preserved across wide, compact, and ultra-compact layouts.
+### RLA-011 / RLA-012 Verification Closure (2026-12-25)
+- **Verification**: `flutter test` full suite -> `01:16 +448: All tests passed!` (includes 4/4 `workspace_responsive_header_test.dart` tests and all pre-existing E2E suites).
+- **Verification**: `flutter analyze` -> `No issues found!`
+- DEF-AL14-010, DEF-AL14-011, and DEF-AL14-012 marked VERIFIED in `DEFECT_REGISTER.md`.
