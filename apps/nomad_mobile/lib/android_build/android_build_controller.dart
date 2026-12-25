@@ -29,6 +29,7 @@ class AndroidBuildController extends ChangeNotifier {
 
   BuildPhase _phase = BuildPhase.idle;
   EntityId? _activeProjectId;
+  BuildProviderType? _activeBuildProviderType;
   BuildResult? _lastResult;
   ApkArtifact? _lastArtifact;
   ClassifiedError? _classifiedError;
@@ -49,6 +50,7 @@ class AndroidBuildController extends ChangeNotifier {
 
   BuildPhase get phase => _phase;
   EntityId? get activeProjectId => _activeProjectId;
+  BuildProviderType? get activeBuildProviderType => _activeBuildProviderType;
   BuildResult? get lastResult => _lastResult;
   ApkArtifact? get lastArtifact => _lastArtifact;
   ClassifiedError? get classifiedError => _classifiedError;
@@ -79,7 +81,9 @@ class AndroidBuildController extends ChangeNotifier {
       throw StateError('A build is already in progress');
     }
 
+    final effectiveProvider = targetProviderType ?? environmentState?.activeProvider;
     _activeProjectId = projectId;
+    _activeBuildProviderType = effectiveProvider;
     _phase = BuildPhase.preparing;
     _statusMessage = 'Negotiating build provider...';
     _lastResult = null;
@@ -94,7 +98,7 @@ class AndroidBuildController extends ChangeNotifier {
 
       final result = await provider.build(BuildRequest(
         projectId: projectId,
-        targetProviderType: targetProviderType ?? environmentState?.activeProvider,
+        targetProviderType: effectiveProvider,
         identitySettings: identitySettings,
       ));
       _lastResult = result;
@@ -138,6 +142,7 @@ class AndroidBuildController extends ChangeNotifier {
           );
           break;
       }
+      _activeBuildProviderType = null;
       notifyListeners();
       return result;
     } catch (e) {
@@ -156,6 +161,7 @@ class AndroidBuildController extends ChangeNotifier {
         errorMessage: e.toString(),
       );
       _lastResult = fallbackResult;
+      _activeBuildProviderType = null;
       notifyListeners();
       return fallbackResult;
     }
