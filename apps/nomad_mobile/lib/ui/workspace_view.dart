@@ -607,6 +607,9 @@ class _WorkspaceViewState extends State<WorkspaceView> {
   Widget build(BuildContext context) {
     final currentNodes = _currentLevelNodes;
     final isAndroidProject = widget.project.type == ProjectType.android;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 480;
+    final isUltraCompact = screenWidth < 340;
 
     return Scaffold(
       appBar: AppBar(
@@ -629,10 +632,15 @@ class _WorkspaceViewState extends State<WorkspaceView> {
         actions: [
           if (isAndroidProject && widget.environmentState != null)
             ListenableBuilder(
-              listenable: widget.environmentState!,
+              listenable: Listenable.merge([widget.environmentState!, _buildController]),
               builder: (ctx, _) {
                 final envState = widget.environmentState!;
                 final isLocal = envState.activeProvider == BuildProviderType.localServer;
+                final isBusy = _buildController.isBusy;
+                final labelText = isUltraCompact
+                    ? (isLocal ? 'W' : 'C')
+                    : (isCompact ? (isLocal ? 'Win' : 'Cloud') : (isLocal ? 'Local Win' : 'Cloud'));
+
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 2.0),
                   child: ActionChip(
@@ -643,13 +651,21 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                     avatar: Icon(
                       isLocal ? Icons.computer : Icons.cloud_outlined,
                       size: 14,
-                      color: isLocal ? Colors.blue : Colors.purple,
+                      color: isBusy
+                          ? Theme.of(context).disabledColor
+                          : (isLocal ? Colors.blue : Colors.purple),
                     ),
                     label: Text(
-                      isLocal ? 'Local Win' : 'Cloud',
-                      style: const TextStyle(fontSize: 11),
+                      labelText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isBusy ? Theme.of(context).disabledColor : null,
+                      ),
                     ),
-                    onPressed: () => _openEnvironmentSwitcher(context),
+                    tooltip: isBusy
+                        ? 'Build in progress (environment locked)'
+                        : 'Switch Build Environment',
+                    onPressed: isBusy ? null : () => _openEnvironmentSwitcher(context),
                   ),
                 );
               },
@@ -682,31 +698,33 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                         icon: const Icon(Icons.build_circle_outlined, size: 18),
                         onPressed: _triggerAndroidBuild,
                       ),
-                    IconButton(
-                      key: const Key('build_history_button'),
-                      tooltip: 'Build History & Artifacts',
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.all(2.0),
-                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                      icon: const Icon(Icons.history, size: 18),
-                      onPressed: _openBuildHistory,
-                    ),
-                    if (controller.lastResult != null)
+                    if (!isCompact) ...[
                       IconButton(
-                        key: const Key('build_diagnostics_button'),
-                        tooltip: 'Build Diagnostics',
+                        key: const Key('build_history_button'),
+                        tooltip: 'Build History & Artifacts',
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.all(2.0),
                         constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: Icon(
-                          controller.lastResult!.isSuccess
-                              ? Icons.assignment_turned_in_outlined
-                              : Icons.assignment_late_outlined,
-                          size: 18,
-                          color: controller.lastResult!.isSuccess ? Colors.green : Colors.red,
-                        ),
-                        onPressed: _openDiagnosticsSheet,
+                        icon: const Icon(Icons.history, size: 18),
+                        onPressed: _openBuildHistory,
                       ),
+                      if (controller.lastResult != null)
+                        IconButton(
+                          key: const Key('build_diagnostics_button'),
+                          tooltip: 'Build Diagnostics',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(2.0),
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          icon: Icon(
+                            controller.lastResult!.isSuccess
+                                ? Icons.assignment_turned_in_outlined
+                                : Icons.assignment_late_outlined,
+                            size: 18,
+                            color: controller.lastResult!.isSuccess ? Colors.green : Colors.red,
+                          ),
+                          onPressed: _openDiagnosticsSheet,
+                        ),
+                    ],
                   ],
                 );
               },
@@ -738,9 +756,38 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                 _exportProject();
               } else if (val == 'share') {
                 _shareProject();
+              } else if (val == 'history') {
+                _openBuildHistory();
+              } else if (val == 'diagnostics') {
+                _openDiagnosticsSheet();
               }
             },
             itemBuilder: (ctx) => [
+              if (isCompact) ...[
+                if (isAndroidProject) ...[
+                  const PopupMenuItem(
+                    value: 'history',
+                    child: Row(
+                      children: [
+                        Icon(Icons.history, size: 18),
+                        SizedBox(width: NomadBrand.space8),
+                        Text('Build History'),
+                      ],
+                    ),
+                  ),
+                  if (_buildController.lastResult != null)
+                    const PopupMenuItem(
+                      value: 'diagnostics',
+                      child: Row(
+                        children: [
+                          Icon(Icons.assignment_outlined, size: 18),
+                          SizedBox(width: NomadBrand.space8),
+                          Text('Build Diagnostics'),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
               const PopupMenuItem(
                 value: 'export',
                 child: Row(
