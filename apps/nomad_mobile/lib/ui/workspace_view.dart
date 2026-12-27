@@ -28,6 +28,7 @@ class WorkspaceView extends StatefulWidget {
   final BuildEnvironmentState? environmentState;
   final AdbService? adbService;
   final ProjectArchiveService? archiveService;
+  final bool isEmbeddedInSplitView;
 
   const WorkspaceView({
     super.key,
@@ -41,6 +42,7 @@ class WorkspaceView extends StatefulWidget {
     this.environmentState,
     this.adbService,
     this.archiveService,
+    this.isEmbeddedInSplitView = false,
   });
 
   @override
@@ -607,11 +609,17 @@ class _WorkspaceViewState extends State<WorkspaceView> {
   Widget build(BuildContext context) {
     final currentNodes = _currentLevelNodes;
     final isAndroidProject = widget.project.type == ProjectType.android;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 480;
-    final isUltraCompact = screenWidth < 340;
+    final showBuildActionsInHeader = !widget.isEmbeddedInSplitView;
 
-    return Scaffold(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final isCompact = availableWidth < 480;
+        final isUltraCompact = availableWidth < 340;
+
+        return Scaffold(
       appBar: AppBar(
         leading: widget.onBack != null
             ? IconButton(
@@ -630,7 +638,7 @@ class _WorkspaceViewState extends State<WorkspaceView> {
           maxLines: 1,
         ),
         actions: [
-          if (isAndroidProject && widget.environmentState != null)
+          if (showBuildActionsInHeader && isAndroidProject && widget.environmentState != null)
             ListenableBuilder(
               listenable: Listenable.merge([widget.environmentState!, _buildController]),
               builder: (ctx, _) {
@@ -670,7 +678,7 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                 );
               },
             ),
-          if (isAndroidProject && (widget.buildController != null || _internalBuildController != null))
+          if (showBuildActionsInHeader && isAndroidProject && (widget.buildController != null || _internalBuildController != null))
             ListenableBuilder(
               listenable: _buildController,
               builder: (ctx, _) {
@@ -956,6 +964,8 @@ class _WorkspaceViewState extends State<WorkspaceView> {
                 ),
               ],
             ),
+        );
+      },
     );
   }
 }
