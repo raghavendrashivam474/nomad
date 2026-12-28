@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:nomad_core/nomad_core.dart';
 import 'package:uuid/uuid.dart';
 import '../branding/nomad_brand.dart';
@@ -32,6 +32,7 @@ class ProjectsView extends StatefulWidget {
 class _ProjectsViewState extends State<ProjectsView> {
   List<Project> _projects = [];
   bool _isLoading = true;
+  bool _isImporting = false;
   late final ProjectArchiveService _archiveService;
 
   @override
@@ -60,6 +61,7 @@ class _ProjectsViewState extends State<ProjectsView> {
   }
 
   Future<void> _importArchive() async {
+    if (_isImporting) return;
     if (widget.workspaceRepository == null || widget.contentRepository == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Workspace storage not initialized for import')),
@@ -67,6 +69,7 @@ class _ProjectsViewState extends State<ProjectsView> {
       return;
     }
 
+    setState(() => _isImporting = true);
     try {
       final staged = await _archiveService.pickAndInspectArchive();
       if (staged == null || !mounted) return;
@@ -89,23 +92,70 @@ class _ProjectsViewState extends State<ProjectsView> {
 
       await _loadProjects();
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Imported "${imported.name}" successfully'),
-            duration: const Duration(seconds: 3),
+      if (!mounted) return;
+
+      // C5 Explicit Open Project Dialog
+      final shouldOpen = await showDialog<bool>(
+        context: context,
+        barrierDismissible: true,
+        builder: (dialogCtx) => AlertDialog(
+          key: const Key('import_success_dialog'),
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_outline, color: Colors.green),
+              SizedBox(width: 8),
+              Text('Project Imported'),
+            ],
           ),
-        );
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Imported "${imported.name}" successfully.',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Type: ${imported.type == ProjectType.android ? "Android" : "Web"}',
+                style: Theme.of(dialogCtx).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 12),
+              const Text('Would you like to open this project now?'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              key: const Key('import_success_stay_button'),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Stay on Projects'),
+            ),
+            FilledButton(
+              key: const Key('import_success_open_project_button'),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: const Text('Open Project'),
+            ),
+          ],
+        ),
+      );
+
+      if (shouldOpen == true && mounted) {
+        widget.onProjectSelected?.call(imported);
       }
     } catch (e) {
       if (mounted) {
+        final errorMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Import failed: $e'),
+            content: Text('Import failed: $errorMsg'),
             backgroundColor: Theme.of(context).colorScheme.error,
             duration: const Duration(seconds: 4),
           ),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isImporting = false);
       }
     }
   }
