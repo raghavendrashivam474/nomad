@@ -1,4 +1,4 @@
-﻿import '../android_build/providers/build_environment_state.dart';
+import '../android_build/providers/build_environment_state.dart';
 import 'package:flutter/material.dart';
 import '../data/repositories/build_settings_repository.dart';
 import 'package:nomad_core/nomad_core.dart';
@@ -20,6 +20,7 @@ import '../ui/android/build_diagnostics_sheet.dart';
 import '../ui/editor_view.dart';
 import '../ui/projects_view.dart';
 import '../ui/workspace_view.dart';
+import '../ui/workspace_status_bar.dart';
 import '../ui/web_preview_view.dart';
 import '../terminal/terminal_controller.dart';
 import '../terminal/terminal_view.dart';
@@ -388,7 +389,10 @@ class _AppShellState extends State<AppShell> {
                           child: _selectedIndex == 0
                               ? TerminalView(
                                   controller: _terminalController)
-                              : Row(
+                              : Column(
+                                  children: [
+                                    Expanded(
+                                      child: Row(
                                   children: [
                                     SizedBox(
                                       width: _explorerWidth.clamp(
@@ -401,6 +405,7 @@ class _AppShellState extends State<AppShell> {
                                                     kMinEditorWidth),
                                       ),
                                       child: WorkspaceView(
+                                        isEmbeddedInSplitView: true,
                                         project: _selectedProject!,
                                         workspaceRepository:
                                             widget.workspaceRepository,
@@ -633,6 +638,18 @@ class _AppShellState extends State<AppShell> {
                                     ),
                                   ],
                                 ),
+                              ),
+                              if (_selectedProject?.type == ProjectType.android && _buildController != null)
+                                WorkspaceStatusBar(
+                                  project: _selectedProject!,
+                                  buildController: _buildController,
+                                  environmentState: _environmentState,
+                                  adbService: _adbService,
+                                  onTriggerBuild: _triggerAndroidBuild,
+                                  onOpenDiagnostics: _openDiagnosticsSheet,
+                                ),
+                            ],
+                          ),
                         ),
                       ],
                     )
