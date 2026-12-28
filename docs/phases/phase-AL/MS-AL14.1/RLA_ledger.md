@@ -152,4 +152,25 @@ lib/android_build/build_result.dart:22:9: Context: Found this candidate, but the
 #### A — Applied Fixes
 
 * **Attempted / Planned:** Inspect `lib/android_build/build_result.dart` for constructor signature.
-* **Final Working Fix:** Updated test to construct `const BuildResult(status: BuildStatus.failure, log: "...", duration: Duration(seconds: 4), errorMessage: "...")`. Verified all 5 status bar widget tests pass.
+* **Final Working Fix:** Updated test to construct `const BuildResult(status: BuildStatus.failure, log: "...", duration: Duration(seconds: 4), errorMessage: "...")`. Verified all 5 status bar widget tests pass.nn---
+
+### RLA-007: projects_view_import_test.dart Incorrect Dialog Confirm Button Key
+
+* **Status**: RESOLVED
+* **Cross-Ref**: DEF-007 in `DEFECT_REGISTER.md`
+* **Component**: `apps/nomad_mobile/test/ui/projects_view_import_test.dart`
+
+#### R — Reason
+
+`import_preview_dialog.dart` assigns `key: const Key('import_dialog_confirm_button')` to the confirmation dialog action. The test widget finder looked for `confirm_import_button`, causing finder mismatch.
+
+#### L — Log
+
+```text
+Expected: exactly one matching candidate
+  Actual: _KeyWidgetFinder:<Found 0 widgets with key [<'confirm_import_button'>]: []>
+```
+
+#### A — Applied Fixes
+
+Final Working Fix: Replaced confirm_import_button with import_dialog_confirm_button in test/ui/projects_view_import_test.dart.
