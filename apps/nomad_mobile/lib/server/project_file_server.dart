@@ -1,8 +1,7 @@
-﻿import 'nomad_transport_source.dart';
+import 'nomad_transport_source.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:nomad_core/nomad_core.dart';
-import 'mime_type_resolver.dart';
 import 'project_file_resolver.dart';
 
 /// Embedded HTTP server that serves project workspace files to local clients (e.g. WebView).
@@ -119,7 +118,7 @@ class ProjectFileServer {
           await resolver.resolve(EntityId(projectIdStr), logicalPath);
 
       if (result is FileResolutionSuccess) {
-        final mimeTypeStr = MimeTypeResolver.resolve(result.node.name);
+        final mimeTypeStr = NomadMimeTypes.resolve(result.node.name);
         response.statusCode = HttpStatus.ok;
         response.headers.set(HttpHeaders.contentTypeHeader, mimeTypeStr);
         response.headers
