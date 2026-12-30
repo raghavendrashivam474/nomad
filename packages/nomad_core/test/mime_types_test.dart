@@ -83,6 +83,14 @@ void main() {
       expect(NomadMimeTypes.forExtension('wasm'), 'application/wasm');
     });
 
+    test('preserves exact _guessMime parity: no whitespace trimming', () {
+      // The original _guessMime did NOT trim its input. A trailing space
+      // produced a cache miss and returned the fallback. This test locks
+      // that behavior to prevent silent normalization drift.
+      expect(NomadMimeTypes.forExtension('png '), NomadMimeTypes.fallback);
+      expect(NomadMimeTypes.forExtension(' html'), NomadMimeTypes.fallback);
+      expect(NomadMimeTypes.forExtension('css '), NomadMimeTypes.fallback);
+    });
     test('falls back for unknown and empty extensions', () {
       expect(NomadMimeTypes.forExtension('gz'), NomadMimeTypes.fallback);
       expect(NomadMimeTypes.forExtension('exe'), NomadMimeTypes.fallback);

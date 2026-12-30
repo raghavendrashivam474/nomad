@@ -74,7 +74,7 @@ class NomadMimeTypes {
   /// Unknown or empty extensions return [fallback], exactly as the
   /// `_guessMime` helper this replaces did.
   static String forExtension(String extension) {
-    final ext = extension.trim().toLowerCase();
+    final ext = extension.toLowerCase();
     return _types[ext] ?? fallback;
   }
 }
