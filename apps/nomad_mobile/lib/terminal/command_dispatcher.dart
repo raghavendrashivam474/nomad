@@ -585,7 +585,7 @@ class CommandDispatcher {
         if (bytes[i] == 0) {
           final ext =
               name.contains('.') ? name.split('.').last.toLowerCase() : '';
-          final mime = _guessMime(ext);
+          final mime = NomadMimeTypes.forExtension(ext);
           return CommandResult(
             output:
                 'Binary file not displayed ($mime, ${bytes.length} bytes).',
@@ -724,24 +724,5 @@ class CommandDispatcher {
     } catch (e) {
       return CommandResult(output: 'Error: $e', isError: true);
     }
-  }
-  String _guessMime(String ext) {
-    const map = {
-      'png': 'image/png',
-      'jpg': 'image/jpeg',
-      'jpeg': 'image/jpeg',
-      'gif': 'image/gif',
-      'svg': 'image/svg+xml',
-      'ico': 'image/x-icon',
-      'woff': 'font/woff',
-      'woff2': 'font/woff2',
-      'ttf': 'font/ttf',
-      'pdf': 'application/pdf',
-      'zip': 'application/zip',
-      'mp3': 'audio/mpeg',
-      'mp4': 'video/mp4',
-      'wasm': 'application/wasm',
-    };
-    return map[ext] ?? 'application/octet-stream';
   }
 }
